@@ -13,6 +13,25 @@ cargo run --release --example bench
 cargo run --release --example bench piz 9   # one compression, nine runs
 ```
 
+## Architecture & Memory Reuse
+
+- **Shared zero-allocation inner loops (`openexr_nrp`).** Half-float conversions (`half_to_float`
+  via a compile-time lookup table and `float_to_half`), PackBits RLE (`rle::compress` /
+  `rle::decompress`), and ZIP's single-pass even/odd byte split + `+128` delta predictor
+  (`zip::predict_and_interleave` and `zip::deinterleave_and_reconstruct`) delegate directly to
+  `openexr_nrp` while preserving `miniz_nrp` zlib bit-identity with tinyexr.
+- **Reusable codec scratch buffers.** Scanline and tile loops share per-worker scratch buffers
+  for PIZ wavelet/Huffman tables, zlib/PXR24 staging, and DWA contexts (`openexr_nrp::dwa::Context`)
+  across chunks instead of allocating megabytes per block.
+- **On-demand region & tile streaming (`ScanlineReader`, `TileReader`).** Parsing headers and
+  chunk offset tables up front lets callers decode just the scanline blocks intersecting a
+  requested row window (`read_rows`) or a single mip/rip tile (`read_tile_at`), avoiding
+  full-frame decompression and channel allocation (`examples/stream_exr.rs`).
+- **Deterministic multi-threading (`*_parallel`).** With `std` enabled, `load_image_parallel`,
+  `load_rgba_parallel`, `save_image_parallel`, and `save_floats_parallel` partition scanline
+  blocks and tiles across scoped worker threads while producing byte-for-byte identical `.exr`
+  output.
+
 ## Throughput
 
 Measured on one core of an Intel Xeon at 2.1 GHz, built for generic x86-64, in megapixels

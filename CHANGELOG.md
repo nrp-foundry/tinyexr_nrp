@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.5.0
+
+- **On-demand readers.** Added `ScanlineReader` (with `ScanlineBlock`) and `TileReader`,
+  which decode single scanline blocks, row bands or tiles without decoding the whole image,
+  reusing their scratch buffers. Added the `stream_exr` example. Now uses miniz_nrp, zfp_nrp
+  and openexr_nrp 0.4.
+
+- **`#![no_std]` targets checked in CI, and fuzzing.** CI now builds with default features
+  off for `thumbv7em-none-eabihf` and `wasm32-unknown-unknown`. Added `cargo fuzz` targets
+  (`fuzz/`) and a `fuzz_smoke` test, and docs.rs now builds with every feature.
+
+- The repository moved to <https://github.com/nrp-foundry/tinyexr_nrp>.
+
 ## 0.4.0
 
 - **Parallel chunk coding, `save_deep`, modular features and single-part loading.** Added
@@ -69,4 +82,4 @@
 ## 0.1.0
 
 - First release: the port of tinyexr's reader and writer, with DWAA and DWAB from openexr_nrp and ZFP from zfp_nrp, moved out of
-  [rustbcx](https://github.com/OctoKeights/rustbcx), where it was `rustbcx::tinyexr`.
+  [rustbcx](https://github.com/nrp-foundry/rustbcx), where it was `rustbcx::tinyexr`.

@@ -16,17 +16,17 @@ use super::{
     TileLevelMode, TileRoundingMode,
 };
 
-const EXR_VERSION_SIZE: usize = 8;
+pub(crate) const EXR_VERSION_SIZE: usize = 8;
 
 /// Larger images and tiles than this are refused (`TINYEXR_DIMENSION_THRESHOLD`).
-const DIMENSION_THRESHOLD: i64 = 1024 * 8192;
+pub(crate) const DIMENSION_THRESHOLD: i64 = 1024 * 8192;
 
 /// Cap on total decoded tile channel memory across all levels of an image (1 GiB on 64-bit,
 /// 256 MiB on 32-bit), preventing chunk-offset deduplication OOM bombs in tiny files.
 #[cfg(target_pointer_width = "64")]
-const MAX_TILED_IMAGE_BYTES: usize = 1 << 30;
+pub(crate) const MAX_TILED_IMAGE_BYTES: usize = 1 << 30;
 #[cfg(not(target_pointer_width = "64"))]
-const MAX_TILED_IMAGE_BYTES: usize = 1 << 28;
+pub(crate) const MAX_TILED_IMAGE_BYTES: usize = 1 << 28;
 
 /// Resolves `num_threads` (`0` = `std::thread::available_parallelism`, `>= 1` = exact count).
 #[inline]
@@ -113,7 +113,7 @@ const EF_FAILED_TO_DECODE: u32 = 4;
 
 /// Decodes a single tile at `tile_idx` into `tile`, returning its `EF_*` error flags.
 #[allow(clippy::too_many_arguments)]
-fn decode_one_tile(
+pub(crate) fn decode_one_tile(
     tile_idx: i32,
     num_x_tiles: i32,
     level_x: i32,
@@ -450,7 +450,7 @@ fn decode_tiled_level(
     finish_tiled_level(error_flag)
 }
 
-fn finish_tiled_level(error_flag: u32) -> Result<(), ExrError> {
+pub(crate) fn finish_tiled_level(error_flag: u32) -> Result<(), ExrError> {
     if error_flag == 0 {
         return Ok(());
     }
@@ -988,7 +988,11 @@ pub(super) fn decode_chunk_with_threads(
 
 /// `ReconstructLineOffsets`: the table of a file of scanlines whose own is not filled in,
 /// by walking the blocks from `marker`.
-fn reconstruct_line_offsets(offsets: &mut [u64], head: &[u8], mut marker: usize) -> bool {
+pub(crate) fn reconstruct_line_offsets(
+    offsets: &mut [u64],
+    head: &[u8],
+    mut marker: usize,
+) -> bool {
     let size = head.len();
     if marker == 0 {
         return false;
@@ -1265,7 +1269,7 @@ pub fn tile_levels(exr_header: &ExrHeader) -> Option<Vec<TileLevel>> {
 }
 
 /// `IsAnyOffsetsAreInvalid`.
-fn is_any_offsets_are_invalid(offset_data: &OffsetData) -> bool {
+pub(crate) fn is_any_offsets_are_invalid(offset_data: &OffsetData) -> bool {
     offset_data
         .offsets
         .iter()
@@ -1316,7 +1320,7 @@ fn is_valid_tile(
 
 /// `ReconstructTileOffsets`: the table of a tiled file whose own is not filled in, by
 /// walking the tiles from `marker`.
-fn reconstruct_tile_offsets(
+pub(crate) fn reconstruct_tile_offsets(
     offset_data: &mut OffsetData,
     exr_header: &ExrHeader,
     head: &[u8],
@@ -1425,7 +1429,7 @@ fn reconstruct_tile_offsets(
 }
 
 /// One entry of an offset table, at `*marker`.
-fn read_offset(head: &[u8], marker: &mut usize) -> Result<u64, ExrError> {
+pub(crate) fn read_offset(head: &[u8], marker: &mut usize) -> Result<u64, ExrError> {
     let size = head.len();
     let fail = |message: &str| Err(ExrError::new(ErrorCode::INVALID_DATA, message));
     let Some(&bytes) = head

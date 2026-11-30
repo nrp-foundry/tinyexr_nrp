@@ -763,9 +763,9 @@ fn decompress_zip_from(
     let room = dst_usize.min(usize::try_from(most_from(src.len())).unwrap_or(usize::MAX));
     match miniz_nrp::decompress_with(&src, Format::Zlib, room) {
         Ok(result) => {
-            let mut tmp_buf = result.data;
+            let tmp_buf = result.data;
             let mut dst = vec![0u8; tmp_buf.len()];
-            unpredict_and_reorder(&mut dst, &mut tmp_buf);
+            unpredict_and_reorder(&mut dst, &tmp_buf);
             Ok(Some(dst))
         }
         Err(DecompressError::Truncated) if (src.len() as u64) < src_len => Err(Stop::Outside),
