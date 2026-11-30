@@ -6,6 +6,7 @@
 
 - [RGBA floats](#rgba-floats)
 - [Reading channels](#reading-channels)
+- [Streaming scanlines and tiles](#streaming-scanlines-and-tiles)
 - [Writing channels](#writing-channels)
 - [Tiles and levels](#tiles-and-levels)
 - [Several parts](#several-parts)
@@ -24,14 +25,16 @@ named `R`, `G` and `B`, and its alpha is 1 where it has no `A`.
 
 `save_floats` writes floats of one, three or four to a pixel (a single channel is named `A`,
 as tinyexr names it), stored as halves or floats, compressed with ZIP, or uncompressed when
-the image is smaller than sixteen pixels each way.
+the image is smaller than sixteen pixels each way. With the default `std` feature,
+`load_rgba_parallel` and `save_floats_parallel` run across worker threads while producing
+identical output, and `load_rgba_file` / `save_floats_file` read and write paths directly.
 
 ## Reading channels
 
 For full control, a file is read in three steps: `parse_version` reads its first eight bytes,
-`parse_header` its header, and `load_image` its pixels. Between the last two, a header's
-`requested_pixel_types` may be changed from `PixelType::HALF` to `PixelType::FLOAT` for any
-channel of halves, to read that channel as floats:
+`parse_header` its header, and `load_image` (or `load_image_parallel`) its pixels. Between
+the last two, a header's `requested_pixel_types` may be changed from `PixelType::HALF` to
+`PixelType::FLOAT` for any channel of halves, to read that channel as floats:
 
 ```rust
 use tinyexr_nrp::{ChannelData, PixelType, load_image, parse_header, parse_version, save_floats};
@@ -52,11 +55,46 @@ assert!(matches!(&image.images[0], ChannelData::Float(values) if values[0] == 0.
 An `ExrImage` of scanlines holds one `ChannelData` for each channel, in the header's order,
 `width` by `height` values. Every channel is taken to be sampled at every pixel.
 
+## Streaming scanlines and tiles
+
+When only a region of interest or a single mip tile is needed, `ScanlineReader` and
+`TileReader` parse the version, header and chunk offset table once without allocating full
+image planes, and reuse internal codec scratch buffers across calls:
+
+- `ScanlineReader::new(bytes)` opens a single-part scanline `.exr` (refusing tiled, deep and
+  multipart headers with `ErrorCode::INVALID_ARGUMENT`). `read_block(block_index)` decodes
+  one compressed scanline chunk, and `read_rows(y_start, row_count)` decodes **only** the
+  chunks intersecting `y_start..y_start + row_count` and slices out the requested rows as a
+  `ScanlineBlock`.
+- `TileReader::new(bytes)` opens a single-part tiled `.exr`. `level_dimensions(lx, ly)`
+  queries any mip or rip level's size, `read_tile(chunk_index)` decodes one chunk by flat
+  offset-table index, and `read_tile_at(tile_x, tile_y, level_x, level_y)` decodes a single
+  tile by coordinates.
+
+```rust
+use tinyexr_nrp::{PixelType, ScanlineReader, save_floats};
+
+let rgba: Vec<f32> = (0..32 * 48 * 4).map(|i| (i % 64) as f32 * 0.015_625).collect();
+let file = save_floats(&rgba, 32, 48, 4, true).unwrap();
+
+let mut reader = ScanlineReader::new(&file).unwrap();
+assert_eq!((reader.width(), reader.height(), reader.lines_per_block()), (32, 48, 16));
+reader.set_requested_pixel_types(vec![PixelType::FLOAT; 4]).unwrap();
+
+// Decompresses only block 0 (rows 0..16) and block 1 (rows 16..32), skipping block 2.
+let band = reader.read_rows(12, 10).unwrap();
+assert_eq!((band.y_start, band.row_count), (12, 10));
+assert_eq!(band.channels[0].len(), 32 * 10);
+```
+
+See `examples/stream_exr.rs` for a complete scanline ROI and mipmap tile streaming example.
+
 ## Writing channels
 
-`save_image` writes an image with a header that gives each channel's name and stored type
-(`ChannelInfo`), the type of the values handed over (`pixel_types`), the type to store them
-as (`requested_pixel_types`), the compression and the data window:
+`save_image` (and `save_image_parallel` under `std`) writes an image with a header that gives
+each channel's name and stored type (`ChannelInfo`), the type of the values handed over
+(`pixel_types`), the type to store them as (`requested_pixel_types`), the compression and the
+data window:
 
 ```rust
 use tinyexr_nrp::{
@@ -124,28 +162,32 @@ assert_eq!(levels.len(), 7); // 100 by 50 down to 1 by 1.
 
 ## Several parts
 
-`parse_multipart_headers` gives the header of each part of a file of several parts, and
-`load_multipart_images` the pixels of each; `save_multipart_images` writes parts, each an
-image with its header. Each part needs a `name`, and no two parts may share one.
+`parse_multipart_headers` gives the header of each part of a file of several parts,
+`load_multipart_images` decodes every part, and `load_multipart_part` decodes a single
+selected part without allocating or decompressing the others. `save_multipart_images` writes
+parts, each an image with its header. Each part needs a `name`, and no two parts may share
+one.
 
 ## Deep images
 
 `load_deep` reads a deep image, of scanlines or of tiles: for each channel and line, every
 pixel's samples one after another, with `offset_table` giving, for each line, the number of
-samples up to and including each pixel. tinyexr does not write deep images.
+samples up to and including each pixel. `save_deep` writes a `DeepImage` as a ZIPS-compressed
+OpenEXR 2.0 `deepscanline` file that round-trips through `load_deep`.
 
 ## Compression settings
 
 The levels and settings of the lossy compressions are attributes of the header, in its
 `custom_attributes`:
 
-- **DWAA and DWAB**: `dwa_compression_level_attribute(level)` makes the
-  `dwaCompressionLevel` attribute; without it the level is OpenEXR's default, 45. Higher
-  levels make smaller files with more loss.
+- **DWAA and DWAB** (feature `dwa`, enabled by default): `dwa_compression_level_attribute(level)`
+  makes the `dwaCompressionLevel` attribute; without it the level is OpenEXR's default, 45.
+  Higher levels make smaller files with more loss.
 
-- **ZFP**: `ZfpSettings::attributes()` makes the attributes for a fixed rate, a precision or
-  an accuracy (`ZfpSettings::Rate`, `Precision` or `Accuracy`); without them tinyexr writes
-  at 2 bits a value. ZFP stores floats only, in blocks of 4 by 4 pixels.
+- **ZFP** (feature `zfp`, enabled by default): `ZfpSettings::attributes()` makes the attributes
+  for a fixed rate, a precision or an accuracy (`ZfpSettings::Rate`, `Precision` or `Accuracy`);
+  without them tinyexr writes at 2 bits a value. ZFP stores floats only, in blocks of 4 by 4
+  pixels.
 
 ## Codes and errors
 
@@ -182,16 +224,16 @@ DWAA and DWAB as it does. The comparison with tinyexr runs these.
 
 | tinyexr | tinyexr_nrp |
 |---|---|
-| `LoadEXRFromMemory` | `load_rgba` |
-| `SaveEXRToMemory` | `save_floats` |
+| `LoadEXRFromMemory`, `LoadEXR` | `load_rgba`, `load_rgba_file`, `load_rgba_parallel` |
+| `SaveEXRToMemory`, `SaveEXR` | `save_floats`, `save_floats_file`, `save_floats_parallel` |
 | `ParseEXRVersionFromMemory`, `IsEXRFromMemory` | `parse_version`, `is_exr` |
 | `ParseEXRHeaderFromMemory` | `parse_header` |
-| `LoadEXRImageFromMemory` | `load_image` |
-| `SaveEXRImageToMemory` | `save_image` |
+| `LoadEXRImageFromMemory` | `load_image`, `load_image_parallel`, `ScanlineReader`, `TileReader` |
+| `SaveEXRImageToMemory` | `save_image`, `save_image_parallel` |
 | `ParseEXRMultipartHeaderFromMemory` | `parse_multipart_headers` |
-| `LoadEXRMultipartImageFromMemory` | `load_multipart_images` |
+| `LoadEXRMultipartImageFromMemory` | `load_multipart_images`, `load_multipart_part` |
 | `SaveEXRMultipartImageToMemory` | `save_multipart_images` |
-| `LoadDeepEXR` | `load_deep` |
+| `LoadDeepEXR` | `load_deep`, `save_deep` |
 | `EXRHeader`, `EXRImage`, `EXRTile`, `EXRChannelInfo`, `EXRAttribute`, `EXRVersion` | `ExrHeader`, `ExrImage`, `ExrTile`, `ChannelInfo`, `Attribute`, `ExrVersion` |
 | `TINYEXR_PIXELTYPE_*`, `TINYEXR_COMPRESSIONTYPE_*`, `TINYEXR_TILE_*` | `PixelType`, `Compression`, `TileLevelMode`, `TileRoundingMode` |
 | `TINYEXR_ERROR_*` and the `err` string | `ExrError` |

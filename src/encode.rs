@@ -183,12 +183,7 @@ fn encode_pixel_data(
             .get_or_insert_with(miniz_nrp::Compressor::default);
         compress_zip_into(&scratch.buf, &mut scratch.tmp_buf, compressor, out_data);
     } else if compression_type == Compression::RLE {
-        if !compress_rle_into(
-            &scratch.buf,
-            &mut scratch.tmp_buf,
-            &mut scratch.aux_buf,
-            out_data,
-        ) {
+        if !compress_rle_into(&scratch.buf, &mut scratch.tmp_buf, out_data) {
             return Err("RLE compresssion failed.\n");
         }
     } else if compression_type == Compression::PIZ {
@@ -1033,6 +1028,7 @@ pub fn save_image(exr_image: &ExrImage, exr_header: &ExrHeader) -> Result<Vec<u8
 ///
 /// As [`save_image`].
 #[cfg(feature = "std")]
+#[cfg_attr(docsrs, doc(cfg(feature = "std")))]
 pub fn save_image_parallel(
     exr_image: &ExrImage,
     exr_header: &ExrHeader,
@@ -1392,6 +1388,7 @@ pub fn save_floats(
 ///
 /// As [`save_floats`].
 #[cfg(feature = "std")]
+#[cfg_attr(docsrs, doc(cfg(feature = "std")))]
 pub fn save_floats_parallel(
     data: &[f32],
     width: i32,

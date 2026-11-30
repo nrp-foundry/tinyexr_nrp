@@ -1,26 +1,34 @@
 [package]
 name = "tinyexr_nrp"
 description = "OpenEXR files read and written in pure, safe Rust: a native port of tinyexr, bit-identical to it, with DWAA and DWAB as OpenEXR has them."
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.100"
 license = "BSD-3-Clause"
-repository = "https://github.com/OctoKeights/tinyexr_nrp"
+repository = "https://github.com/nrp-foundry/tinyexr_nrp"
 readme = "README.md"
 keywords = ["exr", "openexr", "hdr", "image", "tinyexr"]
 categories = ["multimedia::images", "encoding", "no-std"]
-exclude = [".gitattributes", ".github/", "compare/", "clippy.toml", "rust-toolchain.toml", "tests/"]
+exclude = [".gitattributes", ".github/", "compare/", "clippy.toml", "fuzz/", "rust-toolchain.toml", "tests/"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
 default = ["std", "dwa", "zfp"]
 std = ["miniz_nrp/std"]
-dwa = ["dep:openexr_nrp"]
+dwa = ["openexr_nrp/dwa"]
 zfp = ["dep:zfp_nrp"]
 
 [dependencies]
-miniz_nrp = { version = "0.3.0", default-features = false }
-zfp_nrp = { version = "0.3.0", optional = true }
-openexr_nrp = { version = "0.3.0", optional = true }
+miniz_nrp = { version = "0.4.0", default-features = false }
+zfp_nrp = { version = "0.4.0", optional = true }
+openexr_nrp = { version = "0.4.0", default-features = false }
+
+[[example]]
+name = "stream_exr"
+required-features = ["std"]
 
 [profile.test]
 opt-level = 2
@@ -29,6 +37,7 @@ opt-level = 2
 # No unsafe code in the library, its tests, examples or benchmarks.
 unsafe_code = "forbid"
 missing_docs = "warn"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(docsrs)'] }
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

@@ -14,6 +14,10 @@
 //!   [`save_multipart_images`] do the same for files of several parts, and [`load_deep`] and
 //!   [`save_deep`] read and write deep images.
 //!
+//! - [`ScanlineReader`] ([`ScanlineBlock`]) and [`TileReader`] parse headers and chunk offset
+//!   tables once, then decode individual scanline blocks, arbitrary row windows, or single
+//!   mip/rip tiles on demand while reusing internal scratch buffers.
+//!
 //! - With the default `std` feature, [`load_image_parallel`], [`load_rgba_parallel`],
 //!   [`save_image_parallel`] and [`save_floats_parallel`] compress and decompress chunks across
 //!   threads (producing byte-for-byte identical files), alongside [`load_rgba_file`],
@@ -27,7 +31,7 @@
 //! Where tinyexr departs from the format, the functions ending in `_as_tinyexr` follow it
 //! exactly; the others follow the format. Damaged files that would have tinyexr read past
 //! their end, or stop, are refused. The
-//! [Guide](https://github.com/OctoKeights/tinyexr_nrp/blob/main/docs/guide.md) has the details.
+//! [Guide](https://github.com/nrp-foundry/tinyexr_nrp/blob/main/docs/guide.md) has the details.
 //!
 //! ```
 //! use tinyexr_nrp::{load_rgba, save_floats};
@@ -39,6 +43,7 @@
 //! assert_eq!(image.data, rgba);
 //! ```
 
+#![cfg_attr(docsrs, feature(doc_cfg))]
 #![cfg_attr(not(feature = "std"), no_std)]
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -61,6 +66,7 @@ mod encode;
 mod parts;
 mod piz;
 mod pxr24;
+mod stream;
 mod zfp;
 mod zip_rle;
 
@@ -73,11 +79,13 @@ pub use encode::{
     save_multipart_images_as_tinyexr,
 };
 #[cfg(feature = "std")]
+#[cfg_attr(docsrs, doc(cfg(feature = "std")))]
 pub use encode::{save_floats_parallel, save_image_parallel};
 pub use parts::{
     PAST_THE_END, load_multipart_images, load_multipart_images_as_tinyexr, load_multipart_part,
     parse_multipart_headers, parse_multipart_headers_as_tinyexr,
 };
+pub use stream::{ScanlineBlock, ScanlineReader, TileReader};
 pub use zfp::ZfpSettings;
 
 const MAX_HEADER_ATTRIBUTES: usize = 1024;
@@ -396,67 +404,34 @@ pub(crate) struct HeaderInfo {
     type_name: String,
 }
 
-/// The original's `FP16` and `half_to_float`: a half as a float, by shifting its bits into
-/// place and, for the smallest values, subtracting where a float's hidden bit would be.
+/// The original's `FP16` and `half_to_float`: a half as a float, delegated to
+/// [`openexr_nrp::half::half_to_float`].
 #[must_use]
 pub fn half_to_float(h: u16) -> f32 {
-    const SHIFTED_EXP: u32 = 0x7c00 << 13;
-    let h = u32::from(h);
-
-    let mut o = (h & 0x7fff) << 13;
-    let exp_ = SHIFTED_EXP & o;
-    o = o.wrapping_add((127 - 15) << 23);
-
-    if exp_ == SHIFTED_EXP {
-        o = o.wrapping_add((128 - 16) << 23);
-    } else if exp_ == 0 {
-        let magic = f32::from_bits(113 << 23);
-        o = o.wrapping_add(1 << 23);
-        o = (f32::from_bits(o) - magic).to_bits();
-    }
-
-    o |= (h & 0x8000) << 16;
-    f32::from_bits(o)
+    openexr_nrp::half::half_to_float(h)
 }
 
 /// The original's `float_to_half`: a float as a half, rounded to the nearest with a
-/// half going up.
+/// half going up, delegated to [`openexr_nrp::half::float_to_half`] with tinyexr's exact
+/// tie-away-from-zero and canonical quiet-NaN conventions.
 #[must_use]
 pub fn float_to_half(f: f32) -> u16 {
     let bits = f.to_bits();
-    let f_mantissa = bits & 0x007f_ffff;
-    let f_exponent = (bits >> 23) & 0xff;
-    let f_sign = bits >> 31;
-    let mut o: u16 = 0;
-    let set = |o: &mut u16, exponent: u32, mantissa: u32| {
-        *o = (*o & 0x8000) | (((exponent & 0x1f) as u16) << 10) | (mantissa & 0x3ff) as u16;
-    };
-
-    if f_exponent == 0 {
-        set(&mut o, 0, 0);
-    } else if f_exponent == 255 {
-        set(&mut o, 31, if f_mantissa != 0 { 0x200 } else { 0 });
-    } else {
-        let newexp = f_exponent as i32 - 127 + 15;
-        if newexp >= 31 {
-            set(&mut o, 31, 0);
-        } else if newexp <= 0 {
-            if (14 - newexp) <= 24 {
-                let mant = f_mantissa | 0x0080_0000;
-                set(&mut o, 0, mant >> (14 - newexp));
-                if (mant >> (13 - newexp)) & 1 != 0 {
-                    o = o.wrapping_add(1);
-                }
-            }
-        } else {
-            set(&mut o, newexp as u32, f_mantissa >> 13);
-            if f_mantissa & 0x1000 != 0 {
-                o = o.wrapping_add(1);
-            }
-        }
+    let ui = bits & 0x7fff_ffff;
+    if ui > 0x7f80_0000 {
+        return (((bits >> 16) as u16) & 0x8000) | 0x7e00;
     }
-
-    (o & 0x7fff) | ((f_sign as u16) << 15)
+    let h = openexr_nrp::half::float_to_half(f);
+    let tie_to_even = if ui >= 0x3880_0000 {
+        ui < 0x4780_0000 && (ui & 0x3fff) == 0x1000
+    } else if ui >= 0x3300_0000 {
+        let shift = 126 - (ui >> 23);
+        let mant = 0x0080_0000 | (ui & 0x007f_ffff);
+        (mant & ((2u32 << shift) - 1)) == (1u32 << (shift - 1))
+    } else {
+        false
+    };
+    h.wrapping_add(u16::from(tie_to_even))
 }
 
 /// Truncates `bytes` to at most `MAX_NAME_LEN` (`255`) raw bytes *before* lossy UTF-8
@@ -1173,6 +1148,7 @@ pub fn load_image(exr_header: &mut ExrHeader, memory: &[u8]) -> Result<ExrImage,
 ///
 /// As [`load_image`].
 #[cfg(feature = "std")]
+#[cfg_attr(docsrs, doc(cfg(feature = "std")))]
 pub fn load_image_parallel(
     exr_header: &mut ExrHeader,
     memory: &[u8],
@@ -1262,6 +1238,7 @@ pub fn load_rgba(memory: &[u8]) -> Result<RgbaImage, ExrError> {
 ///
 /// As [`load_rgba`].
 #[cfg(feature = "std")]
+#[cfg_attr(docsrs, doc(cfg(feature = "std")))]
 pub fn load_rgba_parallel(memory: &[u8], num_threads: usize) -> Result<RgbaImage, ExrError> {
     load_rgba_with(memory, false, num_threads)
 }
@@ -1427,6 +1404,7 @@ fn load_rgba_with(
 /// [`ErrorCode::INVALID_FILE`] if `path` cannot be read, or any [`ExrError`] returned by
 /// [`load_rgba`].
 #[cfg(feature = "std")]
+#[cfg_attr(docsrs, doc(cfg(feature = "std")))]
 pub fn load_rgba_file(path: impl AsRef<std::path::Path>) -> Result<RgbaImage, ExrError> {
     let bytes = std::fs::read(path.as_ref())
         .map_err(|err| ExrError::new(ErrorCode::INVALID_FILE, err.to_string()))?;
@@ -1441,6 +1419,7 @@ pub fn load_rgba_file(path: impl AsRef<std::path::Path>) -> Result<RgbaImage, Ex
 /// Any [`ExrError`] returned by [`save_floats`], or [`ErrorCode::SERIALIZATION_FAILED`] if
 /// writing `path` fails.
 #[cfg(feature = "std")]
+#[cfg_attr(docsrs, doc(cfg(feature = "std")))]
 pub fn save_floats_file(
     path: impl AsRef<std::path::Path>,
     data: &[f32],
@@ -1461,6 +1440,7 @@ pub fn save_floats_file(
 /// [`ErrorCode::INVALID_FILE`] on an I/O read failure, or any [`ExrError`] returned by
 /// [`parse_version`], [`parse_header`], or [`load_image`].
 #[cfg(feature = "std")]
+#[cfg_attr(docsrs, doc(cfg(feature = "std")))]
 pub fn read_from(mut reader: impl std::io::Read) -> Result<(ExrHeader, ExrImage), ExrError> {
     let mut buf = Vec::new();
     reader
@@ -1485,6 +1465,7 @@ pub fn read_from(mut reader: impl std::io::Read) -> Result<(ExrHeader, ExrImage)
 /// Any [`ExrError`] returned by [`save_image`], or [`ErrorCode::SERIALIZATION_FAILED`] on an
 /// I/O write error.
 #[cfg(feature = "std")]
+#[cfg_attr(docsrs, doc(cfg(feature = "std")))]
 pub fn write_to(
     exr_image: &ExrImage,
     exr_header: &ExrHeader,

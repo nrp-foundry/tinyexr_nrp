@@ -1,7 +1,8 @@
 # Checks every push and pull request, with the Rust of rust-toolchain.toml: the formatting (the
-# Rust style guide's, by rustfmt), clippy, the documentation and the tests (both debug with
-# overflow checks and release), the golden tests against tinyexr among them. The comparison
-# with tinyexr itself (compare/compare.sh) needs its source and is not run here.
+# Rust style guide's, by rustfmt), clippy, the documentation, feature combinations, tests (both
+# debug with overflow checks and release, the golden tests against tinyexr among them), and
+# bare-metal `no_std` / WebAssembly targets. The comparison with tinyexr itself
+# (compare/compare.sh) needs its source and is not run here.
 name: CI
 
 on:
@@ -21,16 +22,31 @@ jobs:
         with:
           toolchain: "1.100"
           components: rustfmt, clippy
+          targets: thumbv7em-none-eabihf, wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - name: Formatting
         run: cargo fmt --check
-      - name: Clippy
+      - name: Clippy (all features)
         run: cargo clippy --all-targets --all-features -- -D warnings
+      - name: Clippy (no default features)
+        run: cargo clippy --all-targets --no-default-features -- -D warnings
+      - name: Check (no default features)
+        run: cargo check --no-default-features
+      - name: Check (dwa only)
+        run: cargo check --no-default-features --features dwa
+      - name: Check (zfp only)
+        run: cargo check --no-default-features --features zfp
       - name: Documentation
         run: cargo doc --no-deps --all-features
         env:
           RUSTDOCFLAGS: -D warnings
-      - name: Tests (debug)
-        run: cargo test
+      - name: Tests (debug, all features)
+        run: cargo test --all-features
+      - name: Tests (debug, no default features)
+        run: cargo test --no-default-features
       - name: Tests (release)
-        run: cargo test --release
+        run: cargo test --release --all-features
+      - name: Bare-metal no_std (thumbv7em-none-eabihf)
+        run: cargo check --no-default-features --target thumbv7em-none-eabihf
+      - name: WebAssembly (wasm32-unknown-unknown)
+        run: cargo check --no-default-features --target wasm32-unknown-unknown
