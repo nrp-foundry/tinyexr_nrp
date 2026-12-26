@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""interlinked CLI: deterministic init, apply, inspect, orchestrate, autonomy, hook, receipt, emit-mcp, ui, TUI wizard, check, check-update, verify, budget, guard, pr-check, fragment, posture, install-hooks, cochange, impact, validate-pack, run, scan-skills, map, tasks, doctor, emit-ci, upgrade, and 18-tool read-only MCP server."""
+"""interlinked CLI: deterministic init, apply, inspect, orchestrate, autonomy (incl. simulate, homograph guard, fail-closed config), hook, receipt, emit-mcp, schema, ui, TUI wizard, check, check-update, verify, budget, guard, pr-check, fragment (incl. preview), posture, install-hooks, cochange, impact, validate-pack, run, scan-skills, map, tasks (with --owner-pid lease liveness), doctor, emit-ci, upgrade, and 18-tool read-only MCP server."""
 
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -30,7 +31,7 @@ import webbrowser
 from pathlib import Path
 from typing import Any, BinaryIO, Iterable, TextIO
 
-CLI_FALLBACK_VERSION = "18.0.2"
+CLI_FALLBACK_VERSION = "19.0.0"
 SUBCOMMAND_ALIASES: dict[str, str] = {
     "status": "doctor",
     "health": "doctor",
@@ -166,7 +167,7 @@ MANAGED_SAFE_COMMENT_RE = re.compile(
     r"^\s*(?:/interlinked:managed|interlinked:managed(?:\s+(?:id=[A-Za-z0-9._-]+|source=[A-Za-z0-9._/-]+|sha256=[0-9a-fA-F]{64}))+)\s*$"
 )
 FRAGMENT_MARKER = "<!-- interlinked:fragments -->"
-VALID_FRAGMENT_KINDS = ("added", "changed", "fixed", "removed", "decision", "tombstone")
+VALID_FRAGMENT_KINDS = ("breaking", "added", "changed", "fixed", "removed", "note", "decision", "tombstone")
 PR_LOCKFILE_NAMES = {
     "cargo.lock",
     "package-lock.json",
@@ -3934,6 +3935,8 @@ def _evaluate_guard(
                 for t_item in active_tasks:
                     if not isinstance(t_item, dict) or t_item.get("status") != "in_progress":
                         continue
+                    if _is_task_lease_stale(t_item):
+                        continue
                     task_owner = str(t_item.get("owner") or "").strip()
                     if not task_owner or task_owner == eff_owner:
                         continue
@@ -5028,25 +5031,47 @@ def _default_autonomy_doc() -> dict[str, Any]:
     }
 
 
+def _fail_closed_autonomy_doc(err_msg: str) -> dict[str, Any]:
+    return {
+        "schemaVersion": "1.0.0",
+        "level": 0,
+        "profile": AUTONOMY_PROFILES[0],
+        "allow": [],
+        "deny": [],
+        "stopGate": "enforce",
+        "configError": err_msg,
+    }
+
+
 def _load_autonomy_config(target: Path) -> dict[str, Any]:
     path = target / AUTONOMY_REL
-    base = _default_autonomy_doc()
     if not path.is_file():
-        return base
+        return _default_autonomy_doc()
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(raw, dict):
-            return base
-    except (OSError, json.JSONDecodeError):
-        return base
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        return _fail_closed_autonomy_doc(f"Invalid JSON or encoding: {exc}")
+    if not isinstance(raw, dict):
+        return _fail_closed_autonomy_doc("Root value must be a JSON object")
+
     lvl = raw.get("level", 2)
-    if not isinstance(lvl, int) or lvl not in AUTONOMY_PROFILES:
-        lvl = 2
-    allow = _dedup([str(x).strip().lower() for x in raw.get("allow", []) if isinstance(x, str) and x.strip()])
-    deny = _dedup([str(x).strip().lower() for x in raw.get("deny", []) if isinstance(x, str) and x.strip()])
-    sg = str(raw.get("stopGate", "warn")).strip().lower()
-    if sg not in ("off", "warn", "enforce"):
-        sg = "warn"
+    if isinstance(lvl, bool) or not isinstance(lvl, int) or lvl not in AUTONOMY_PROFILES:
+        return _fail_closed_autonomy_doc(f"Invalid 'level': {lvl!r} (expected integer 0-4)")
+
+    raw_allow = raw.get("allow", [])
+    if not isinstance(raw_allow, list) or not all(isinstance(x, str) for x in raw_allow):
+        return _fail_closed_autonomy_doc("Invalid 'allow': expected array of strings")
+    raw_deny = raw.get("deny", [])
+    if not isinstance(raw_deny, list) or not all(isinstance(x, str) for x in raw_deny):
+        return _fail_closed_autonomy_doc("Invalid 'deny': expected array of strings")
+
+    raw_sg = raw.get("stopGate", "warn")
+    if not isinstance(raw_sg, str) or raw_sg.strip().lower() not in ("off", "warn", "enforce"):
+        return _fail_closed_autonomy_doc(f"Invalid 'stopGate': {raw_sg!r} (expected off|warn|enforce)")
+
+    allow = _dedup([x.strip().lower() for x in raw_allow if x.strip()])
+    deny = _dedup([x.strip().lower() for x in raw_deny if x.strip()])
+    sg = raw_sg.strip().lower()
     return {
         "schemaVersion": "1.0.0",
         "level": lvl,
@@ -5055,6 +5080,9 @@ def _load_autonomy_config(target: Path) -> dict[str, Any]:
         "deny": deny,
         "stopGate": sg,
     }
+
+
+load_autonomy_config = _load_autonomy_config
 
 
 def _save_autonomy_config(target: Path, doc: dict[str, Any]) -> None:
@@ -5082,12 +5110,212 @@ def _family_matches(family: str, rule: str) -> bool:
     return _glob_match(f, r)
 
 
+_CONFUSABLE_WITH_LATIN = frozenset({"CYRILLIC", "GREEK", "ARMENIAN", "CHEROKEE"})
+_SUBTOKEN_SPLIT_RE = re.compile(r"[\s/\\:=@?&;#|()\[\]{},]+")
+
+
+def _char_script_family(ch: str) -> str | None:
+    if ord(ch) == 0x00B5:  # MICRO SIGN 'µ' (common unit symbol, e.g. 10µs)
+        return None
+    if not unicodedata.category(ch).startswith("L"):
+        return None
+    name = unicodedata.name(ch, "")
+    if "FULLWIDTH" in name:
+        return "FULLWIDTH"
+    if "CJK" in name or "HAN" in name:
+        return "CJK"
+    for script in ("LATIN", "CYRILLIC", "GREEK", "ARMENIAN", "CHEROKEE", "HEBREW", "ARABIC", "HIRAGANA", "KATAKANA", "HANGUL"):
+        if script in name:
+            return script
+    return name.split(" ", 1)[0] if name else "UNKNOWN"
+
+
+def _is_confusable_invisible(cp: int, idx: int) -> bool:
+    if 0x202A <= cp <= 0x202E or 0x2066 <= cp <= 0x2069:
+        return True
+    if 0x200B <= cp <= 0x200F or cp == 0x2060:
+        return True
+    if 0xE0000 <= cp <= 0xE007F:
+        return True
+    if cp == 0xFEFF and idx > 0:
+        return True
+    return False
+
+
+_URL_OR_HOST_TOKEN_RE = re.compile(
+    r"(?i)(?:^[a-z][a-z0-9+.-]*://|^[^\s@]+@[^\s@]+\.[^\s@]+|^[^\s/\\]+\.(?:com|org|net|io|dev|sh|app|edu|gov|co|ai|gg|xyz|ru|cn|uk|de|fr)(?:[:/]|$))"
+)
+
+
+def _detect_homograph_or_confusable(text: str) -> dict[str, Any] | None:
+    """Detect BiDi/invisible format chars, mixed-script confusable tokens, or non-ASCII in command/URL/host tokens."""
+    if not text:
+        return None
+
+    # 1. Invisible / BiDi override / tag format characters anywhere in text
+    bad_invis: list[str] = []
+    for idx, ch in enumerate(text):
+        cp = ord(ch)
+        if _is_confusable_invisible(cp, idx):
+            bad_invis.append(f"U+{cp:04X}")
+    if bad_invis:
+        unique_cps = _dedup(bad_invis)
+        return {
+            "kind": "invisible-or-bidi",
+            "message": f"Invisible or BiDi override character(s) detected: {', '.join(unique_cps[:6])}",
+            "codepoints": unique_cps[:12],
+            "token": "",
+        }
+
+    # 2. Per-segment inspection: command-position non-ASCII, URL/hostname non-ASCII, and confusable mixed-script sub-tokens
+    segs, _ = _split_shell_segments(text)
+    for seg in segs:
+        toks = _tokenize_simple(seg)
+        cmd_idx = 0
+        while cmd_idx < len(toks) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", toks[cmd_idx]):
+            cmd_idx += 1
+
+        for tidx, tok in enumerate(toks):
+            non_ascii_cps = _dedup([f"U+{ord(ch):04X}" for ch in tok if ord(ch) > 127])
+            if not non_ascii_cps:
+                continue
+
+            # Inspect per whitespace/path/delimiter sub-token so quoted prose isn't fused into one token
+            for sub in _SUBTOKEN_SPLIT_RE.split(tok):
+                if not sub:
+                    continue
+                sub_non_ascii = _dedup([f"U+{ord(ch):04X}" for ch in sub if ord(ch) > 127])
+                if not sub_non_ascii:
+                    continue
+                sub_scripts = sorted({s for ch in sub if (s := _char_script_family(ch)) is not None})
+                if "FULLWIDTH" in sub_scripts:
+                    return {
+                        "kind": "fullwidth-confusable",
+                        "message": f"Fullwidth confusable character(s) in token {sub!r} ({', '.join(sub_non_ascii[:6])})",
+                        "codepoints": sub_non_ascii[:12],
+                        "token": sub,
+                    }
+                if "LATIN" in sub_scripts and any(s in _CONFUSABLE_WITH_LATIN for s in sub_scripts):
+                    return {
+                        "kind": "mixed-script",
+                        "message": (
+                            f"Mixed confusable Unicode scripts ({', '.join(sub_scripts)}) in token {sub!r} "
+                            f"({', '.join(sub_non_ascii[:6])})"
+                        ),
+                        "codepoints": sub_non_ascii[:12],
+                        "token": sub,
+                    }
+
+            # Non-ASCII inside executable/command token
+            if tidx == cmd_idx:
+                return {
+                    "kind": "non-ascii-command",
+                    "message": f"Non-ASCII character(s) in command token {tok!r} ({', '.join(non_ascii_cps[:6])})",
+                    "codepoints": non_ascii_cps[:12],
+                    "token": tok,
+                }
+
+            # Non-ASCII inside URL or hostname token
+            if _URL_OR_HOST_TOKEN_RE.search(tok):
+                return {
+                    "kind": "non-ascii-url",
+                    "message": f"Non-ASCII character(s) in URL/hostname token {tok!r} ({', '.join(non_ascii_cps[:6])})",
+                    "codepoints": non_ascii_cps[:12],
+                    "token": tok,
+                }
+
+    return None
+
+
+_CONTROL_PLANE_PATH_RE = re.compile(
+    r"""(?i)(?:^|[\s"'=><;|&~])(?:[^\s"'=><;|&]*[/\\])?(\.git[/\\](?:hooks(?:[/\\][^\s"'=><;|&]*)?|config)|\.(?:bashrc|bash_profile|zshrc|zprofile|zshenv|profile)|(?:Microsoft\.PowerShell_)?profile\.ps1)(?=$|[\s"'=><;|&:])"""
+)
+_READONLY_INSPECT_FAMILIES = frozenset(
+    {"cat", "head", "tail", "ls", "dir", "rg", "grep", "find", "wc", "file", "stat", "less", "more"}
+)
+_SHELL_REDIRECT_RE = re.compile(r"(?:>>?|>\|)")
+
+
+def _has_unquoted_redirect(cmd_line: str) -> bool:
+    in_sq = False
+    in_dq = False
+    buf: list[str] = []
+    i, n = 0, len(cmd_line)
+    while i < n:
+        ch = cmd_line[i]
+        if ch == "\\" and not in_sq and i + 1 < n:
+            i += 2
+            continue
+        if ch == "'" and not in_dq:
+            in_sq = not in_sq
+            i += 1
+            continue
+        if ch == '"' and not in_sq:
+            in_dq = not in_dq
+            i += 1
+            continue
+        if not in_sq and not in_dq:
+            buf.append(ch)
+        else:
+            buf.append(" ")
+        i += 1
+    return _SHELL_REDIRECT_RE.search("".join(buf)) is not None
+
+
+def _detect_control_plane_mutation(cmd_line: str, families: list[str]) -> str | None:
+    """Return protected control-plane/auto-exec target if cmd_line appears to mutate it."""
+    m = _CONTROL_PLANE_PATH_RE.search(cmd_line)
+    if not m:
+        return None
+    target_hit = m.group(1).replace("\\", "/")
+    if _has_unquoted_redirect(cmd_line):
+        return target_hit
+    if not families:
+        return target_hit
+    if all(f in _READONLY_INSPECT_FAMILIES for f in families):
+        return None
+    if families == ["echo"]:
+        return None
+    return target_hit
+
+
 def _evaluate_autonomy_command(target: Path, cmd_line: str) -> dict[str, Any]:
     target = target.resolve()
     cfg = _load_autonomy_config(target)
+    if cfg.get("configError"):
+        err = str(cfg["configError"])
+        return {
+            "ok": False,
+            "decision": "deny",
+            "reason": f"Malformed .agents/autonomy.json (fail-closed): {err}",
+            "configError": err,
+            "homographWarning": None,
+            "matchedRule": "config-error",
+            "level": 0,
+            "profile": AUTONOMY_PROFILES[0],
+            "families": [],
+            "permissionOverrides": [],
+        }
+
     posture = _load_posture(target)
     lvl = int(cfg["level"])
     preset_families = AUTONOMY_LEVEL_FAMILIES[lvl]
+
+    homograph = _detect_homograph_or_confusable(cmd_line)
+    if homograph is not None:
+        return {
+            "ok": True,
+            "decision": "deny",
+            "reason": f"[interlinked:autonomy] Blocked homograph/confusable command ({homograph['kind']}): {homograph['message']}",
+            "homographWarning": homograph["message"],
+            "homographDetail": homograph,
+            "configError": None,
+            "matchedRule": f"homograph:{homograph['kind']}",
+            "level": lvl,
+            "profile": cfg["profile"],
+            "families": [],
+            "permissionOverrides": [],
+        }
 
     for rule_name, pat in _autonomy_hard_deny_patterns():
         if pat.search(cmd_line):
@@ -5095,6 +5323,9 @@ def _evaluate_autonomy_command(target: Path, cmd_line: str) -> dict[str, Any]:
                 "ok": True,
                 "decision": "deny",
                 "reason": f"[interlinked:autonomy] Hard-denied dangerous command ({rule_name}).",
+                "homographWarning": None,
+                "configError": None,
+                "matchedRule": f"hard-deny:{rule_name}",
                 "level": lvl,
                 "profile": cfg["profile"],
                 "families": [],
@@ -5106,6 +5337,9 @@ def _evaluate_autonomy_command(target: Path, cmd_line: str) -> dict[str, Any]:
             "ok": True,
             "decision": "deny",
             "reason": "[interlinked:locked] Blocked git commit: repository posture is 'locked'.",
+            "homographWarning": None,
+            "configError": None,
+            "matchedRule": "posture:locked",
             "level": lvl,
             "profile": cfg["profile"],
             "families": ["git commit"],
@@ -5118,6 +5352,9 @@ def _evaluate_autonomy_command(target: Path, cmd_line: str) -> dict[str, Any]:
             "ok": True,
             "decision": "ask",
             "reason": "Empty command line.",
+            "homographWarning": None,
+            "configError": None,
+            "matchedRule": "empty-command",
             "level": lvl,
             "profile": cfg["profile"],
             "families": [],
@@ -5142,6 +5379,9 @@ def _evaluate_autonomy_command(target: Path, cmd_line: str) -> dict[str, Any]:
                     "ok": True,
                     "decision": "deny",
                     "reason": f"[interlinked:autonomy] Denied by repo rule '{dr}' (matched '{fam}').",
+                    "homographWarning": None,
+                    "configError": None,
+                    "matchedRule": f"custom-deny:{dr}",
                     "level": lvl,
                     "profile": cfg["profile"],
                     "families": families,
@@ -5156,11 +5396,37 @@ def _evaluate_autonomy_command(target: Path, cmd_line: str) -> dict[str, Any]:
                 f"[interlinked:autonomy] Command uses shell substitution or wrapper ({', '.join(families) or 'shell'}); "
                 "requires approval."
             ),
+            "homographWarning": None,
+            "configError": None,
+            "matchedRule": "shell-wrapper-or-smuggling",
             "level": lvl,
             "profile": cfg["profile"],
             "families": families,
             "permissionOverrides": [],
         }
+
+    # Control-plane & auto-exec protection (.git/hooks, .git/config, shell rc/profile files)
+    if lvl < 4:
+        cp_target = _detect_control_plane_mutation(cmd_line, families)
+        if cp_target is not None:
+            explicitly_allowed = any(ar == "control-plane" for ar in cfg["allow"])
+            if not explicitly_allowed:
+                return {
+                    "ok": True,
+                    "decision": "ask",
+                    "reason": (
+                        f"[interlinked:autonomy L{lvl}] Control-plane/auto-exec mutation targeting "
+                        f"'{cp_target}' requires explicit approval (never auto-allowed at L0-L3)."
+                    ),
+                    "homographWarning": None,
+                    "configError": None,
+                    "controlPlaneTarget": cp_target,
+                    "matchedRule": "control-plane-protection",
+                    "level": lvl,
+                    "profile": cfg["profile"],
+                    "families": families,
+                    "permissionOverrides": [],
+                }
 
     # Guard direct push to main/master unless explicitly allowed or Level 4
     if "git push" in families and lvl < 4:
@@ -5174,6 +5440,9 @@ def _evaluate_autonomy_command(target: Path, cmd_line: str) -> dict[str, Any]:
                         "[interlinked:autonomy] Direct push to main/master requires approval at "
                         f"L{lvl} ({cfg['profile']})."
                     ),
+                    "homographWarning": None,
+                    "configError": None,
+                    "matchedRule": "main-push-guard",
                     "level": lvl,
                     "profile": cfg["profile"],
                     "families": families,
@@ -5181,12 +5450,19 @@ def _evaluate_autonomy_command(target: Path, cmd_line: str) -> dict[str, Any]:
                 }
 
     unapproved: list[str] = []
+    matched_rules: list[str] = []
     if lvl < 4:
         for fam in families:
-            allowed_custom = any(_family_matches(fam, ar) for ar in cfg["allow"])
-            allowed_preset = any(_family_matches(fam, pr) for pr in preset_families)
-            if not (allowed_custom or allowed_preset):
+            custom_hit = next((ar for ar in cfg["allow"] if _family_matches(fam, ar)), None)
+            preset_hit = next((pr for pr in preset_families if _family_matches(fam, pr)), None)
+            if custom_hit is not None:
+                matched_rules.append(f"custom-allow:{custom_hit}")
+            elif preset_hit is not None:
+                matched_rules.append(f"preset:L{lvl}:{preset_hit}")
+            else:
                 unapproved.append(fam)
+    else:
+        matched_rules.append("level:L4")
 
     if unapproved:
         first = unapproved[0]
@@ -5198,6 +5474,9 @@ def _evaluate_autonomy_command(target: Path, cmd_line: str) -> dict[str, Any]:
                 f"To always allow all '{first}' commands in this repo: "
                 f'python .agents/interlinked.py autonomy allow "{first}"'
             ),
+            "homographWarning": None,
+            "configError": None,
+            "matchedRule": f"unapproved:{first}",
             "level": lvl,
             "profile": cfg["profile"],
             "families": families,
@@ -5210,6 +5489,9 @@ def _evaluate_autonomy_command(target: Path, cmd_line: str) -> dict[str, Any]:
         "ok": True,
         "decision": "allow",
         "reason": f"[interlinked:autonomy L{lvl} ({cfg['profile']})] Allowed command family: {', '.join(families)}.",
+        "homographWarning": None,
+        "configError": None,
+        "matchedRule": _dedup(matched_rules)[0] if matched_rules else f"preset:L{lvl}",
         "level": lvl,
         "profile": cfg["profile"],
         "families": families,
@@ -5217,22 +5499,27 @@ def _evaluate_autonomy_command(target: Path, cmd_line: str) -> dict[str, Any]:
     }
 
 
+evaluate_command_autonomy = _evaluate_autonomy_command
+
+
 def _evaluate_autonomy_show(target: Path) -> dict[str, Any]:
     target = target.resolve()
     cfg = _load_autonomy_config(target)
     lvl = int(cfg["level"])
-    effective_allow = _dedup(list(AUTONOMY_LEVEL_FAMILIES[lvl]) + list(cfg["allow"]))
+    cfg_err = cfg.get("configError")
+    effective_allow = [] if cfg_err else _dedup(list(AUTONOMY_LEVEL_FAMILIES[lvl]) + list(cfg["allow"]))
     return {
-        "ok": True,
+        "ok": not bool(cfg_err),
         "target": str(target),
         "configPath": AUTONOMY_REL,
         "exists": (target / AUTONOMY_REL).is_file(),
         "level": lvl,
         "profile": cfg["profile"],
         "stopGate": cfg["stopGate"],
+        "configError": cfg_err,
         "customAllow": cfg["allow"],
         "customDeny": cfg["deny"],
-        "effectiveAllow": ["*"] if lvl == 4 else effective_allow,
+        "effectiveAllow": [] if cfg_err else (["*"] if lvl == 4 else effective_allow),
         "hardDenies": [name for name, _ in _autonomy_hard_deny_patterns()],
         "hooksInstalled": {
             "antigravity": (target / HOOKS_REL).is_file() and "interlinked" in (target / HOOKS_REL).read_text(encoding="utf-8", errors="ignore"),
@@ -5312,11 +5599,13 @@ def cmd_autonomy(args: argparse.Namespace) -> int:
             print(json.dumps(payload, indent=2))
         else:
             print(f"interlinked autonomy: L{payload['level']} ({payload['profile']}) | stopGate={payload['stopGate']}")
+            if payload.get("configError"):
+                print(f"  configError:  {payload['configError']} (fail-closed)")
             print(f"  custom allow: {', '.join(payload['customAllow']) or '(none)'}")
             print(f"  custom deny:  {', '.join(payload['customDeny']) or '(none)'}")
             hk = [k for k, v in payload["hooksInstalled"].items() if v]
             print(f"  active hooks: {', '.join(hk) or '(none)'}")
-        return 0
+        return 0 if payload["ok"] else 1
 
     if action == "set":
         raw_val = str(args.level).strip().lower()
@@ -5325,6 +5614,8 @@ def cmd_autonomy(args: argparse.Namespace) -> int:
                 f"Error: invalid autonomy level '{args.level}' (expected 0-4 or {', '.join(AUTONOMY_PROFILES.values())})"
             )
         cfg = _load_autonomy_config(target)
+        if cfg.get("configError"):
+            cfg = _default_autonomy_doc()
         prev = cfg["level"]
         cfg["level"] = AUTONOMY_NAME_TO_LEVEL[raw_val]
         cfg["profile"] = AUTONOMY_PROFILES[cfg["level"]]
@@ -5342,6 +5633,13 @@ def cmd_autonomy(args: argparse.Namespace) -> int:
         fam, _ = _normalize_command_family(args.command)
         norm = (fam or args.command).strip().lower()
         cfg = _load_autonomy_config(target)
+        if cfg.get("configError"):
+            msg = f"Malformed .agents/autonomy.json (fail-closed): {cfg['configError']}"
+            if args.json:
+                print(json.dumps({"ok": False, "error": msg, "configError": cfg["configError"]}, indent=2))
+            else:
+                print(f"[ERR] {msg}")
+            return 1
         cfg["allow"] = [x for x in cfg["allow"] if x != norm]
         cfg["deny"] = [x for x in cfg["deny"] if x != norm]
         if action == "allow":
@@ -5356,10 +5654,23 @@ def cmd_autonomy(args: argparse.Namespace) -> int:
             print(f"interlinked autonomy {action}: '{norm}' (allow={len(cfg['allow'])}, deny={len(cfg['deny'])})")
         return 0
 
-    if action == "test":
+    if action in ("test", "simulate"):
         payload = _evaluate_autonomy_command(target, args.command)
+        if action == "simulate":
+            payload = {**payload, "simulated": True, "command": args.command}
         if args.json:
             print(json.dumps(payload, indent=2))
+        elif action == "simulate":
+            fam_str = ", ".join(payload["families"]) if payload["families"] else "(none)"
+            print(
+                f"decision={payload['decision']} | level=L{payload['level']} ({payload['profile']}) | "
+                f"families=[{fam_str}] | matchedRule={payload.get('matchedRule') or '(none)'}"
+            )
+            if payload.get("homographWarning"):
+                print(f"  homographWarning: {payload['homographWarning']}")
+            if payload.get("configError"):
+                print(f"  configError: {payload['configError']}")
+            print(f"  reason: {payload['reason']}")
         else:
             print(f"decision={payload['decision']} | families={payload['families']} | {payload['reason']}")
         return 0 if payload["decision"] != "deny" else 1
@@ -5562,11 +5873,22 @@ def _evaluate_hook_pre_tool(
     auto = _load_autonomy_config(target)
     lvl = int(auto["level"])
 
+    if auto.get("configError"):
+        reason = f"Malformed .agents/autonomy.json (fail-closed): {auto['configError']}"
+        _record_receipt(target, f"hook:{runtime}:pre-tool", ok=False, detail=reason[:120], source="hook")
+        return {"decision": "deny", "reason": reason, "permissionOverrides": []}
+
     if kind == "edit":
         if posture == "locked":
             reason = f"[interlinked:locked] Blocked {tool_name or 'file edit'}: repository posture is 'locked'."
             _record_receipt(target, f"hook:{runtime}:pre-tool", ok=False, detail=reason[:120], source="hook")
             return {"decision": "deny", "reason": reason, "permissionOverrides": []}
+        if file_path and lvl < 4 and _CONTROL_PLANE_PATH_RE.search(file_path):
+            return {
+                "decision": "ask",
+                "reason": f"[interlinked:autonomy L{lvl}] Editing control-plane/auto-exec file '{file_path}' requires approval.",
+                "permissionOverrides": [],
+            }
         if posture == "raised" and file_path:
             fp_p = Path(file_path)
             try:
@@ -6393,16 +6715,118 @@ def _collect_skill_scan_targets(
                 if rel in (LOCK_REL, TASKS_REL, EMBED_CLI_REL):
                     continue
                 add(fp, rel)
+    else:
+        # Direct skills directory (e.g., templates/core/.agents/skills) or standalone skill folder
+        for root, dirs, files in os.walk(target):
+            dirs[:] = sorted(d for d in dirs if d not in SKIP_WALK_DIRS)
+            if "SKILL.md" in files:
+                skill_root = Path(root)
+                skill_md = skill_root / "SKILL.md"
+                add(skill_md, _posix(skill_md.relative_to(target)))
+                for sub_name in ("scripts", "references", "assets"):
+                    sub_dir = skill_root / sub_name
+                    if sub_dir.is_dir():
+                        for sroot, sdirs, sfiles in os.walk(sub_dir):
+                            sdirs[:] = sorted(d for d in sdirs if d not in SKIP_WALK_DIRS)
+                            for sfn in sorted(sfiles):
+                                sfp = Path(sroot) / sfn
+                                add(sfp, _posix(sfp.relative_to(target)))
 
     return collected
+
+
+def _parse_skill_frontmatter_flags(file_path: Path, rel_label: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Validate optional boolean frontmatter keys `disable-model-invocation` and `user-invocable` on SKILL.md."""
+    rel_p = _posix(rel_label)
+    try:
+        text = file_path.read_text(encoding="utf-8", errors="ignore").replace("\r\n", "\n").replace("\r", "\n")
+    except OSError:
+        return (
+            {
+                "file": rel_p,
+                "name": file_path.parent.name,
+                "disableModelInvocation": False,
+                "userInvocable": True,
+                "valid": True,
+            },
+            [],
+        )
+
+    lines = text.splitlines()
+    fm_name = file_path.parent.name
+    disable_model_inv: bool | None = False
+    user_invocable: bool | None = True
+    findings: list[dict[str, Any]] = []
+
+    if len(lines) >= 3 and lines[0].strip() == "---":
+        end_idx = -1
+        for i in range(1, len(lines)):
+            if lines[i].strip() == "---":
+                end_idx = i
+                break
+        if end_idx != -1:
+            for idx in range(1, end_idx):
+                ln = lines[idx]
+                if not ln.strip() or ln.lstrip().startswith("#"):
+                    continue
+                m = re.match(r"^([A-Za-z_][A-Za-z0-9_-]*)\s*:\s*(.*)$", ln)
+                if not m:
+                    continue
+                key = m.group(1)
+                raw_val = m.group(2).strip()
+                if key == "name" and raw_val:
+                    unq = raw_val[1:-1] if (len(raw_val) >= 2 and raw_val[0] == raw_val[-1] and raw_val[0] in ("'", '"')) else raw_val
+                    if unq.strip():
+                        fm_name = unq.strip()
+                elif key in ("disable-model-invocation", "user-invocable"):
+                    # Strip trailing inline YAML comment if unquoted
+                    clean_raw = re.sub(r"\s+#.*$", "", raw_val).strip()
+                    if clean_raw == "true":
+                        parsed_bool: bool | None = True
+                    elif clean_raw == "false":
+                        parsed_bool = False
+                    else:
+                        parsed_bool = None
+                        findings.append(
+                            {
+                                "severity": "HIGH",
+                                "rule": "invalid-skill-frontmatter-bool",
+                                "file": rel_p,
+                                "line": idx + 1,
+                                "key": key,
+                                "value": raw_val,
+                                "message": (
+                                    f"Frontmatter key '{key}' must be a YAML boolean (true or false), "
+                                    f"got {raw_val!r}"
+                                ),
+                            }
+                        )
+                    if key == "disable-model-invocation":
+                        disable_model_inv = parsed_bool
+                    else:
+                        user_invocable = parsed_bool
+
+    meta = {
+        "file": rel_p,
+        "name": fm_name,
+        "disableModelInvocation": disable_model_inv,
+        "userInvocable": user_invocable,
+        "valid": not findings,
+    }
+    return meta, findings
 
 
 def _evaluate_scan_skills(target: Path, kit_root: Path | None = None) -> dict[str, Any]:
     target = target.resolve()
     files = _collect_skill_scan_targets(target, kit_root=kit_root)
     findings: list[dict[str, Any]] = []
+    skills_meta: list[dict[str, Any]] = []
     for fpath, rel_label in files:
         findings.extend(_scan_file_for_skill_threats(fpath, rel_label))
+        if fpath.name == "SKILL.md":
+            smeta, sfindings = _parse_skill_frontmatter_flags(fpath, rel_label)
+            skills_meta.append(smeta)
+            findings.extend(sfindings)
 
     critical = sum(1 for f in findings if f["severity"] == "CRITICAL")
     high = sum(1 for f in findings if f["severity"] == "HIGH")
@@ -6411,8 +6835,12 @@ def _evaluate_scan_skills(target: Path, kit_root: Path | None = None) -> dict[st
         "target": str(target),
         "scannedFiles": len(files),
         "counts": {"critical": critical, "high": high, "total": len(findings)},
+        "skills": skills_meta,
         "findings": findings,
     }
+
+
+scan_skills_dir = _evaluate_scan_skills
 
 
 def cmd_scan_skills(args: argparse.Namespace) -> int:
@@ -7101,6 +7529,62 @@ def cmd_impact(args: argparse.Namespace) -> int:
 VALID_TASK_STATUSES = ("open", "in_progress", "done", "blocked")
 
 
+def _pid_is_alive(pid: int) -> bool:
+    """Cross-platform process liveness check (Windows kernel32 OpenProcess+GetExitCodeProcess; POSIX os.kill(pid, 0))."""
+    max_pid = 0xFFFFFFFF if os.name == "nt" else 0x7FFFFFFF
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0 or pid > max_pid:
+        return False
+    if os.name == "nt":
+        try:
+            import ctypes
+            import ctypes.wintypes
+
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            STILL_ACTIVE = 259
+            ERROR_ACCESS_DENIED = 5
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.OpenProcess.argtypes = [ctypes.wintypes.DWORD, ctypes.wintypes.BOOL, ctypes.wintypes.DWORD]
+            kernel32.OpenProcess.restype = ctypes.wintypes.HANDLE
+            kernel32.GetExitCodeProcess.argtypes = [ctypes.wintypes.HANDLE, ctypes.POINTER(ctypes.wintypes.DWORD)]
+            kernel32.GetExitCodeProcess.restype = ctypes.wintypes.BOOL
+            kernel32.CloseHandle.argtypes = [ctypes.wintypes.HANDLE]
+            kernel32.CloseHandle.restype = ctypes.wintypes.BOOL
+
+            handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+            if not handle:
+                return ctypes.get_last_error() == ERROR_ACCESS_DENIED
+            try:
+                exit_code = ctypes.wintypes.DWORD(0)
+                ok = kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code))
+                return bool(ok) and exit_code.value == STILL_ACTIVE
+            finally:
+                kernel32.CloseHandle(handle)
+        except (OSError, OverflowError, AttributeError, ValueError):
+            return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except (OSError, OverflowError):
+        return False
+
+
+def _is_task_lease_stale(task: dict[str, Any]) -> bool:
+    if not isinstance(task, dict) or task.get("status") != "in_progress":
+        return False
+    raw_pid = task.get("ownerPid")
+    if raw_pid is None or isinstance(raw_pid, bool):
+        return False
+    try:
+        pid_int = int(raw_pid)
+    except (TypeError, ValueError):
+        return False
+    return not _pid_is_alive(pid_int)
+
+
 def _tasks_path(target: Path, file_arg: str | None) -> Path:
     rel_or_abs = Path(file_arg) if file_arg else Path(TASKS_REL)
     return rel_or_abs.resolve() if rel_or_abs.is_absolute() else (target.resolve() / rel_or_abs).resolve()
@@ -7229,24 +7713,45 @@ def _evaluate_tasks_read(
         return {"ok": False, "target": str(target), "file": str(tpath), "error": str(exc)}
 
     tasks = list(doc.get("tasks", []))
-    by_id = {str(t["id"]): t for t in tasks if isinstance(t, dict) and "id" in t}
-    cycles = _find_task_cycles(tasks)
+    annotated_tasks: list[dict[str, Any]] = []
+    stale_leases: list[dict[str, Any]] = []
+    for t in tasks:
+        if not isinstance(t, dict):
+            continue
+        t_copy = dict(t)
+        if _is_task_lease_stale(t_copy):
+            t_copy["staleLease"] = True
+            stale_leases.append(
+                {
+                    "id": str(t_copy.get("id", "")),
+                    "owner": t_copy.get("owner"),
+                    "ownerPid": t_copy.get("ownerPid"),
+                    "files": list(t_copy.get("files") or []),
+                }
+            )
+        else:
+            t_copy.pop("staleLease", None)
+        annotated_tasks.append(t_copy)
+
+    by_id = {str(t["id"]): t for t in annotated_tasks if "id" in t}
+    cycles = _find_task_cycles(annotated_tasks)
     ready = sorted(
         [
             t
-            for t in tasks
+            for t in annotated_tasks
             if t.get("status") == "open"
             and all(d in by_id and by_id[d].get("status") == "done" for d in t.get("depends", []))
         ],
         key=_task_sort_key,
     )
     filtered = sorted(
-        [t for t in tasks if not status_filter or t.get("status") == status_filter],
+        [t for t in annotated_tasks if not status_filter or t.get("status") == status_filter],
         key=_task_sort_key,
     )
-    counts = {st: sum(1 for t in tasks if t.get("status") == st) for st in VALID_TASK_STATUSES}
-    counts["total"] = len(tasks)
+    counts = {st: sum(1 for t in annotated_tasks if t.get("status") == st) for st in VALID_TASK_STATUSES}
+    counts["total"] = len(annotated_tasks)
     counts["ready"] = len(ready)
+    counts["stale"] = len(stale_leases)
     return {
         "ok": not cycles,
         "target": str(target),
@@ -7254,9 +7759,10 @@ def _evaluate_tasks_read(
         "exists": tpath.is_file(),
         "counts": counts,
         "cycles": cycles,
+        "staleLeases": stale_leases,
         "ready": ready,
         "tasks": filtered,
-        "tree": _render_task_tree(tasks),
+        "tree": _render_task_tree(annotated_tasks),
     }
 
 
@@ -7344,10 +7850,16 @@ def cmd_tasks(args: argparse.Namespace) -> int:
         lines = [
             f"[READY] {t['id']} (P{t['priority']}): {t['title']}" for t in payload["ready"]
         ]
+        for st in payload.get("staleLeases", []):
+            lines.append(
+                f"[STALE] {st['id']} (owner={st.get('owner')}, dead pid={st.get('ownerPid')}): "
+                "orphaned lease reclaimable via tasks claim"
+            )
         for cyc in payload["cycles"]:
             lines.append(f"[CYCLE] {' -> '.join(cyc)}")
         lines.append(
-            f"interlinked tasks ready: {len(payload['ready'])} ready, {len(payload['cycles'])} cycle(s)"
+            f"interlinked tasks ready: {len(payload['ready'])} ready, "
+            f"{len(payload.get('staleLeases', []))} stale, {len(payload['cycles'])} cycle(s)"
         )
         return emit(payload, lines, 0 if not payload["cycles"] else 1)
 
@@ -7366,11 +7878,28 @@ def cmd_tasks(args: argparse.Namespace) -> int:
             msg = f"Task {args.id} has unmet dependencies: {', '.join(unmet)}"
             return emit({"ok": False, "error": msg, "unmetDependencies": unmet}, [f"[ERR] {msg}"], 1)
 
+        raw_owner_pid = getattr(args, "owner_pid", None)
+        max_pid = 0xFFFFFFFF if os.name == "nt" else 0x7FFFFFFF
+        if raw_owner_pid is not None and (raw_owner_pid <= 0 or raw_owner_pid > max_pid):
+            msg = f"--owner-pid must be between 1 and {max_pid}, got {raw_owner_pid}"
+            return emit({"ok": False, "error": msg}, [f"[ERR] {msg}"], 1)
+
         raw_claim_files = getattr(args, "files", None)
         if raw_claim_files is not None:
             claim_files = _dedup([_posix(f.strip()) for f in raw_claim_files.split(",") if f.strip()])
         else:
             claim_files = [_posix(str(f).strip()) for f in (task.get("files") or []) if str(f).strip()]
+
+        reclaimed_leases: list[dict[str, Any]] = []
+        if _is_task_lease_stale(task):
+            reclaimed_leases.append(
+                {
+                    "taskId": str(task["id"]),
+                    "previousOwner": task.get("owner"),
+                    "deadPid": task.get("ownerPid"),
+                    "releasedFiles": list(task.get("files") or []),
+                }
+            )
 
         if claim_files and not args.force:
             for other in doc["tasks"]:
@@ -7382,39 +7911,77 @@ def cmd_tasks(args: argparse.Namespace) -> int:
                 other_files = [_posix(str(g).strip()) for g in (other.get("files") or []) if str(g).strip()]
                 if not other_files:
                     continue
+                overlap_hit: tuple[str, str] | None = None
                 for g1 in claim_files:
                     for g2 in other_files:
                         if _globs_overlap(target, g1, g2):
-                            o_owner = other.get("owner") or "unknown"
-                            msg = (
-                                f"File lease collision claiming {task['id']}: glob '{g1}' overlaps active "
-                                f"in_progress task {oid} (owner='{o_owner}', glob='{g2}')"
-                            )
-                            return emit(
-                                {
-                                    "ok": False,
-                                    "error": msg,
-                                    "conflict": {
-                                        "taskId": oid,
-                                        "owner": o_owner,
-                                        "requestedGlob": g1,
-                                        "existingGlob": g2,
-                                    },
+                            overlap_hit = (g1, g2)
+                            break
+                    if overlap_hit is not None:
+                        break
+                if overlap_hit is not None:
+                    if _is_task_lease_stale(other):
+                        o_owner = other.get("owner") or "unknown"
+                        dead_pid = other.get("ownerPid")
+                        other["files"] = []
+                        other["staleLease"] = True
+                        other["leaseReleasedReason"] = (
+                            f"Orphaned ownerPid={dead_pid} (owner='{o_owner}') is not alive; "
+                            f"lease reclaimed by {task['id']} (owner='{args.owner}')"
+                        )
+                        other["updatedAt"] = utc_now
+                        reclaimed_leases.append(
+                            {
+                                "taskId": oid,
+                                "previousOwner": o_owner,
+                                "deadPid": dead_pid,
+                                "releasedFiles": other_files,
+                            }
+                        )
+                    else:
+                        g1, g2 = overlap_hit
+                        o_owner = other.get("owner") or "unknown"
+                        msg = (
+                            f"File lease collision claiming {task['id']}: glob '{g1}' overlaps active "
+                            f"in_progress task {oid} (owner='{o_owner}', glob='{g2}')"
+                        )
+                        return emit(
+                            {
+                                "ok": False,
+                                "error": msg,
+                                "conflict": {
+                                    "taskId": oid,
+                                    "owner": o_owner,
+                                    "requestedGlob": g1,
+                                    "existingGlob": g2,
                                 },
-                                [f"[ERR] {msg}"],
-                                1,
-                            )
+                            },
+                            [f"[ERR] {msg}"],
+                            1,
+                        )
 
         task["status"] = "in_progress"
         task["owner"] = args.owner
+        if raw_owner_pid is not None:
+            task["ownerPid"] = int(raw_owner_pid)
+        else:
+            task.pop("ownerPid", None)
+        task.pop("staleLease", None)
+        task.pop("leaseReleasedReason", None)
         if raw_claim_files is not None or "files" in task:
             task["files"] = claim_files
         task["updatedAt"] = utc_now
         _save_tasks_doc(tpath, doc, target)
         lease_note = f", files={','.join(claim_files)}" if claim_files else ""
+        pid_note = f", pid={task['ownerPid']}" if task.get("ownerPid") is not None else ""
+        out_lines = [
+            f"[RECLAIM] Released stale lease from {rl['taskId']} (owner={rl['previousOwner']}, dead pid={rl['deadPid']})"
+            for rl in reclaimed_leases
+        ]
+        out_lines.append(f"[CLAIM] {task['id']} -> in_progress (owner={task['owner']}{pid_note}{lease_note})")
         return emit(
-            {"ok": True, "action": "claim", "task": task},
-            [f"[CLAIM] {task['id']} -> in_progress (owner={task['owner']}{lease_note})"],
+            {"ok": True, "action": "claim", "task": task, "reclaimedLeases": reclaimed_leases},
+            out_lines,
         )
 
     if action == "done":
@@ -7428,6 +7995,8 @@ def cmd_tasks(args: argparse.Namespace) -> int:
             msg = f"Task not found: {args.id}"
             return emit({"ok": False, "error": msg}, [f"[ERR] {msg}"], 1)
         task["status"] = "done"
+        task.pop("staleLease", None)
+        task.pop("leaseReleasedReason", None)
         if args.evidence is not None:
             task["evidence"] = args.evidence
         task["completedAt"] = utc_now
@@ -7464,6 +8033,7 @@ def cmd_tasks(args: argparse.Namespace) -> int:
         lines = [
             f"[{t['status']}] {t['id']} (P{t['priority']}): {t['title']}"
             + (f" (deps: {', '.join(t['depends'])})" if t.get("depends") else "")
+            + (f" [STALE LEASE pid={t.get('ownerPid')}]" if t.get("staleLease") else "")
             for t in payload["tasks"]
         ]
         if not lines:
@@ -9083,6 +9653,29 @@ def cmd_fragment(args: argparse.Namespace) -> int:
                 "fragments": items,
             },
             lines_out,
+        )
+
+    if action == "preview":
+        files = _list_fragment_files(frag_dir)
+        items = [_parse_fragment_file(fp, target) for fp in files]
+        today_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+        eff_heading = (getattr(args, "heading", None) or "").strip() or f"## Unreleased ({today_iso})"
+        section = _render_fragments_section(items, eff_heading) if items else ""
+        grouped: dict[str, list[dict[str, Any]]] = {}
+        for it in items:
+            grouped.setdefault(it["kind"], []).append(it)
+        return emit(
+            {
+                "ok": True,
+                "action": "preview",
+                "target": str(target),
+                "dir": _posix(frag_dir.relative_to(target)),
+                "heading": eff_heading,
+                "count": len(items),
+                "byKind": grouped,
+                "section": section,
+            },
+            section.splitlines() if section else ["(no pending fragments)"],
         )
 
     if action == "rollup":
@@ -11826,14 +12419,205 @@ def cmd_ui(args: argparse.Namespace) -> int:
     return 0
 
 
+JSON_SCHEMA_DRAFT_2020_12 = "https://json-schema.org/draft/2020-12/schema"
+
+
+def _command_json_schemas() -> dict[str, dict[str, Any]]:
+    return {
+        "doctor": {
+            "$schema": JSON_SCHEMA_DRAFT_2020_12,
+            "$id": "https://github.com/SamKeightley/interlinked/schemas/doctor.json",
+            "title": "interlinked doctor --json output",
+            "type": "object",
+            "required": ["ok", "target", "score", "grade", "strict", "deductions", "remediations", "sensors"],
+            "properties": {
+                "ok": {"type": "boolean"},
+                "target": {"type": "string"},
+                "score": {"type": "integer", "minimum": 0, "maximum": 100},
+                "grade": {"type": "string", "enum": ["A", "B", "C", "D", "F"]},
+                "strict": {"type": "boolean"},
+                "deductions": {"type": "array", "items": {"type": "object"}},
+                "remediations": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "required": ["priority", "category", "action"],
+                        "properties": {
+                            "priority": {"type": "integer"},
+                            "category": {"type": "string"},
+                            "action": {"type": "string"},
+                        },
+                    },
+                },
+                "sensors": {"type": "object"},
+            },
+        },
+        "autonomy": {
+            "$schema": JSON_SCHEMA_DRAFT_2020_12,
+            "$id": "https://github.com/SamKeightley/interlinked/schemas/autonomy.json",
+            "title": "interlinked autonomy (test/simulate/show) --json output",
+            "type": "object",
+            "required": ["ok", "level", "profile"],
+            "properties": {
+                "ok": {"type": "boolean"},
+                "decision": {"type": "string", "enum": ["allow", "ask", "deny"]},
+                "reason": {"type": "string"},
+                "level": {"type": "integer", "minimum": 0, "maximum": 4},
+                "profile": {"type": "string"},
+                "families": {"type": "array", "items": {"type": "string"}},
+                "matchedRule": {"type": ["string", "null"]},
+                "homographWarning": {"type": ["string", "null"]},
+                "configError": {"type": ["string", "null"]},
+                "simulated": {"type": "boolean"},
+                "command": {"type": "string"},
+                "permissionOverrides": {"type": "array", "items": {"type": "string"}},
+            },
+        },
+        "receipt": {
+            "$schema": JSON_SCHEMA_DRAFT_2020_12,
+            "$id": "https://github.com/SamKeightley/interlinked/schemas/receipt.json",
+            "title": "interlinked receipt --json output",
+            "type": "object",
+            "required": ["ok", "target", "version", "posture", "autonomy", "hooks", "status", "totalInvocations", "footer"],
+            "properties": {
+                "ok": {"type": "boolean"},
+                "target": {"type": "string"},
+                "version": {"type": "string"},
+                "posture": {"type": "string", "enum": list(VALID_POSTURES)},
+                "autonomy": {"type": "object"},
+                "hooks": {"type": "object"},
+                "mcpConfigured": {"type": "boolean"},
+                "status": {"type": "string", "enum": ["ACTIVE", "UNUSED"]},
+                "totalInvocations": {"type": "integer", "minimum": 0},
+                "distinctCommands": {"type": "array", "items": {"type": "string"}},
+                "lastVerifiedAt": {"type": ["string", "null"]},
+                "lastGuardAt": {"type": ["string", "null"]},
+                "recentEntries": {"type": "array", "items": {"type": "object"}},
+                "footer": {"type": "string"},
+            },
+        },
+        "tasks": {
+            "$schema": JSON_SCHEMA_DRAFT_2020_12,
+            "$id": "https://github.com/SamKeightley/interlinked/schemas/tasks.json",
+            "title": "interlinked tasks --json output",
+            "type": "object",
+            "required": ["ok"],
+            "properties": {
+                "ok": {"type": "boolean"},
+                "action": {"type": "string"},
+                "target": {"type": "string"},
+                "file": {"type": "string"},
+                "exists": {"type": "boolean"},
+                "counts": {"type": "object"},
+                "cycles": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}},
+                "staleLeases": {"type": "array", "items": {"type": "object"}},
+                "reclaimedLeases": {"type": "array", "items": {"type": "object"}},
+                "ready": {"type": "array", "items": {"type": "object"}},
+                "tasks": {"type": "array", "items": {"type": "object"}},
+                "task": {"type": "object"},
+                "tree": {"type": "string"},
+            },
+        },
+        "check": {
+            "$schema": JSON_SCHEMA_DRAFT_2020_12,
+            "$id": "https://github.com/SamKeightley/interlinked/schemas/check.json",
+            "title": "interlinked check --json output",
+            "type": "object",
+            "required": ["ok", "target", "errors", "warnings", "stats"],
+            "properties": {
+                "ok": {"type": "boolean"},
+                "target": {"type": "string"},
+                "errors": {"type": "array", "items": {"type": "string"}},
+                "warnings": {"type": "array", "items": {"type": "string"}},
+                "stats": {
+                    "type": "object",
+                    "required": ["agentsLines", "rules", "skills", "shims", "posture"],
+                    "properties": {
+                        "agentsLines": {"type": "integer", "minimum": 0},
+                        "rules": {"type": "integer", "minimum": 0},
+                        "skills": {"type": "integer", "minimum": 0},
+                        "shims": {"type": "integer", "minimum": 0},
+                        "checkedMarkdownFiles": {"type": "integer", "minimum": 0},
+                        "posture": {"type": "string"},
+                        "retireTags": {"type": "integer", "minimum": 0},
+                        "expiredRetireTags": {"type": "integer", "minimum": 0},
+                        "managedBlocks": {"type": "integer", "minimum": 0},
+                    },
+                },
+            },
+        },
+        "scan-skills": {
+            "$schema": JSON_SCHEMA_DRAFT_2020_12,
+            "$id": "https://github.com/SamKeightley/interlinked/schemas/scan-skills.json",
+            "title": "interlinked scan-skills --json output",
+            "type": "object",
+            "required": ["ok", "target", "scannedFiles", "counts", "skills", "findings"],
+            "properties": {
+                "ok": {"type": "boolean"},
+                "target": {"type": "string"},
+                "scannedFiles": {"type": "integer", "minimum": 0},
+                "counts": {
+                    "type": "object",
+                    "required": ["critical", "high", "total"],
+                    "properties": {
+                        "critical": {"type": "integer", "minimum": 0},
+                        "high": {"type": "integer", "minimum": 0},
+                        "total": {"type": "integer", "minimum": 0},
+                    },
+                },
+                "skills": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "required": ["file", "name", "disableModelInvocation", "userInvocable", "valid"],
+                        "properties": {
+                            "file": {"type": "string"},
+                            "name": {"type": "string"},
+                            "disableModelInvocation": {"type": ["boolean", "null"]},
+                            "userInvocable": {"type": ["boolean", "null"]},
+                            "valid": {"type": "boolean"},
+                        },
+                    },
+                },
+                "findings": {"type": "array", "items": {"type": "object"}},
+            },
+        },
+    }
+
+
+def cmd_schema(args: argparse.Namespace) -> int:
+    schemas = _command_json_schemas()
+    cmd_name = getattr(args, "command_name", None)
+    if cmd_name:
+        key = str(cmd_name).strip().lower()
+        if key not in schemas:
+            hint = _did_you_mean(key, sorted(schemas.keys()))
+            msg = f"Unknown schema command '{cmd_name}' (supported: {', '.join(sorted(schemas.keys()))}){hint}"
+            print(json.dumps({"ok": False, "error": msg}, indent=2))
+            return 1
+        print(json.dumps(schemas[key], indent=2))
+        return 0
+    bundle = {
+        "$schema": JSON_SCHEMA_DRAFT_2020_12,
+        "$id": "https://github.com/SamKeightley/interlinked/schemas/all.json",
+        "title": "interlinked CLI JSON Output Schemas",
+        "version": CLI_FALLBACK_VERSION,
+        "commands": sorted(schemas.keys()),
+        "$defs": {k: {dk: dv for dk, dv in v.items() if dk != "$schema"} for k, v in schemas.items()},
+    }
+    print(json.dumps(bundle, indent=2))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     default_kit = str(Path(__file__).resolve().parent)
     p = argparse.ArgumentParser(
         prog="interlinked",
         description=(
-            "interlinked zero-arg TUI wizard, init, apply, inspect, orchestrate, ui, check, check-update, "
-            "verify, budget, guard, pr-check, fragment, posture, install-hooks, cochange, impact, "
-            "validate-pack, run, scan-skills, map, tasks, doctor, emit-ci, upgrade, and 16-tool read-only MCP CLI"
+            "interlinked zero-arg TUI wizard, init, apply, inspect, orchestrate, autonomy, hook, receipt, "
+            "emit-mcp, schema, ui, check, check-update, verify, budget, guard, pr-check, fragment, posture, "
+            "install-hooks, cochange, impact, validate-pack, run, scan-skills, map, tasks, doctor, emit-ci, "
+            "upgrade, and 18-tool read-only MCP CLI"
         ),
     )
     sub = p.add_subparsers(dest="command", required=False)
@@ -11986,6 +12770,10 @@ def main(argv: list[str] | None = None) -> int:
     pf_list = fsub.add_parser("list", help="List pending Markdown fragments sorted deterministically by filename")
     _add_frag_common(pf_list)
 
+    pf_preview = fsub.add_parser("preview", help="Preview pending Markdown fragments grouped by kind without modifying files")
+    _add_frag_common(pf_preview)
+    pf_preview.add_argument("--heading", default=None, help="Optional heading override (default: '## Unreleased (<YYYY-MM-DD>)')")
+
     pf_rollup = fsub.add_parser("rollup", help="Roll up pending fragments into a target Markdown document")
     _add_frag_common(pf_rollup)
     pf_rollup.add_argument("--into", required=True, help="Target Markdown document relative to target (e.g. CHANGELOG.md)")
@@ -12048,6 +12836,10 @@ def main(argv: list[str] | None = None) -> int:
     _add_auto_common(pa_test)
     pa_test.add_argument("command", help="Exact shell command line to test")
 
+    pa_sim = asub.add_parser("simulate", help="Pure dry-run policy simulation (no state mutation or receipt recording)")
+    _add_auto_common(pa_sim)
+    pa_sim.add_argument("command", help="Exact shell command line to simulate")
+
     pa_exp = asub.add_parser("export", help="Export command-family allowlists to host permission configs (.claude/settings.json, Antigravity)")
     _add_auto_common(pa_exp)
     pa_exp.add_argument("--agent", choices=("claude", "antigravity", "all"), default="all")
@@ -12073,6 +12865,11 @@ def main(argv: list[str] | None = None) -> int:
     pem.add_argument("--dry-run", action="store_true")
     pem.add_argument("--json", action="store_true")
     pem.set_defaults(func=cmd_emit_mcp)
+
+    psch = sub.add_parser("schema", help="Emit self-describing JSON Schema (Draft 2020-12) for structured CLI --json outputs")
+    psch.add_argument("--command", dest="command_name", default=None, help="Optional command name (doctor|autonomy|receipt|tasks|check|scan-skills)")
+    psch.add_argument("--json", action="store_true", help="Output JSON (always JSON)")
+    psch.set_defaults(func=cmd_schema)
 
     pco = sub.add_parser("cochange", help="Temporal co-change radar flagging missing historically coupled files")
     pco.add_argument("--target", required=True)
@@ -12151,6 +12948,7 @@ def main(argv: list[str] | None = None) -> int:
     _add_task_common(pt_claim)
     pt_claim.add_argument("--id", required=True)
     pt_claim.add_argument("--owner", required=True)
+    pt_claim.add_argument("--owner-pid", type=int, default=None, help="Optional worker process PID for liveness-coupled lease reclamation")
     pt_claim.add_argument("--files", default=None, help="Comma-separated file paths or globs leased by this task")
     pt_claim.add_argument("--force", action="store_true")
 
@@ -12228,20 +13026,24 @@ def main(argv: list[str] | None = None) -> int:
     if ns.command is None:
         return run_tui(Path(default_kit), Path.cwd(), in_stream=sys.stdin, out_stream=sys.stdout)
     rc = int(ns.func(ns))
-    if ns.command in {
-        "check",
-        "verify",
-        "guard",
-        "doctor",
-        "budget",
-        "map",
-        "impact",
-        "orchestrate",
-        "run",
-        "pr-check",
-        "tasks",
-        "autonomy",
-    } and not getattr(ns, "dry_run", False):
+    if (
+        ns.command in {
+            "check",
+            "verify",
+            "guard",
+            "doctor",
+            "budget",
+            "map",
+            "impact",
+            "orchestrate",
+            "run",
+            "pr-check",
+            "tasks",
+            "autonomy",
+        }
+        and not getattr(ns, "dry_run", False)
+        and not (ns.command == "autonomy" and getattr(ns, "action", None) == "simulate")
+    ):
         raw_t = getattr(ns, "target", None)
         if raw_t:
             _record_receipt(Path(raw_t), str(ns.command), ok=(rc == 0), source="cli")

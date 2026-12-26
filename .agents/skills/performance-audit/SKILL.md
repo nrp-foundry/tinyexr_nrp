@@ -1,6 +1,6 @@
 ---
 name: performance-audit
-description: Use when auditing latency, throughput, memory, or algorithmic hotspots to enforce statistical baselines before any optimization.
+description: Use when auditing latency, throughput, memory, or hotspots to enforce isolated statistical, responsiveness, and counter baselines before optimizing.
 ---
 
 # Measure-First Performance Audit
@@ -15,12 +15,16 @@ Improve real efficiency using empirical baselines—never trade correctness, sec
 
 ## Steps
 
-1. **Define Target & Workload:**
-   - Identify the exact bottleneck metric (p95 latency, throughput, startup time, peak RSS/allocations, bundle size, query count) and realistic input scale.
-2. **Capture Statistical & Zero-Variance Baselines First:**
+1. **Define Target, Workload & Benchmark Isolation:**
+   - Identify the exact bottleneck metric (p95/p99 latency, throughput, startup time, peak RSS/allocations, bundle size, query count) and realistic input scale.
+   - **Benchmark Feature Isolation:** Strictly separate `bench-support` from `test-support`—verify via dependency/feature graph inspection (e.g., `cargo tree -e normal,build,dev,features`) so test fakes, mocks, or deterministic clocks never silently contaminate benchmark binaries.
+   - **Shared Determinism Parameters:** Share canonical `SEED` and `ITERATIONS` constants between correctness tests and benchmarks so both exercise identical workloads.
+   - **Timing vs. Profiling-Attribution Builds:** Take wall-clock numbers strictly from clean release **timing builds**. Run symbol/flamegraph attribution on separate **profiling-attribution builds** (e.g., debug symbols enabled, `-Wl,-no_deduplicate`, `codegen-units=1` so identical functions stay distinct); summarize hotspot tables rather than dumping raw `.trace`/XML profiles into context.
+2. **Capture Statistical, Responsiveness & Hardware Counter Baselines First:**
    - Run interleaved A/B benchmarks with warmup cycles and statistical significance / confidence intervals (`criterion`, `hyperfine`, `benchstat`) rather than single noisy wall-clock timings.
+   - **Responsiveness + Throughput Dual Benchmarking:** On interactive or event-loop systems, pair completion throughput with a competing foreground UI/event-loop signal measuring p95/p99/max poll latency and frame-budget overruns so throughput gains do not hide stalls.
    - For p99/p99.9 latency, avoid **Coordinated Omission**: drive open-loop arrival schedules and record HDR Histograms rather than closed-loop request-wait loops.
-   - In noisy CI runners, pair timings with deterministic zero-variance proxy metrics (CPU instruction counts, Callgrind/Iai cache-simulation reads, exact heap-allocation counts/bytes, DB/RPC round-trip counters, or SQL `EXPLAIN (ANALYZE, BUFFERS)` page reads).
+   - **Foreground-Thread Hardware Counters & Zero-Variance Proxies:** In noisy runners and UI/worker loops, pair timings with deterministic proxies: `foreground-instructions`, `IPC = instructions/cycles` (falling IPC with flat instructions exposes cache-miss or branch-misprediction regressions), `foreground-allocations`, and `foreground context switches` (catches lock/channel waits that instruction counts miss), alongside Callgrind/Iai reads, DB/RPC round-trips, or SQL `EXPLAIN (ANALYZE, BUFFERS)` page reads.
 3. **Hunt High-Leverage Bottlenecks (In Priority Order):**
    - **Constant-Wave ($O(1)$) I/O & DB Round-Trip Budgets:** Enforce batched wave execution (1 read wave + 1 write wave with a small constant round-trip ceiling, e.g., `<= 20` DB/RPC round-trips regardless of item count `N`)—never query inside an item loop (N+1), keep slow external network calls strictly outside DB transactions, check missing indexes/caching/streaming, and avoid blocking calls inside async event loops.
    - **Algorithmic Complexity:** Nested scans ($O(n^2)$) over unbounded collections, repeated full-payload parsing/cloning inside loops.
@@ -28,6 +32,6 @@ Improve real efficiency using empirical baselines—never trade correctness, sec
 4. **Optimize Minimal Scope:**
    - Apply one focused optimization at a time without weakening security checks, bounds, or error handling.
 5. **Re-Measure & Verify Correctness:**
-   - Re-run the exact interleaved statistical baseline and report **Before vs. After** delta with confidence bounds (or deterministic instruction/allocation counters).
+   - Re-run the exact interleaved statistical baseline and report **Before vs. After** delta with confidence bounds (plus responsiveness percentiles and deterministic instruction/IPC/allocation/context-switch counters).
    - Run the full test suite from `AGENTS.md` to confirm zero behavioral regressions.
    - If the change delivers negligible measurable gain while hurting readability, revert it.
