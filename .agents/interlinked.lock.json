@@ -1,7 +1,7 @@
 {
   "schemaVersion": "1.0.0",
-  "interlinkedVersion": "17.0.0",
-  "interlinkedCommit": "54de40a2173afcb74fb4370275556a25f31ff521",
+  "interlinkedVersion": "18.0.0",
+  "interlinkedCommit": "674f0fed8cc8cd258b0d85e7d261ef29b6ac49c1",
   "upstreamRepo": "https://github.com/SamKeightley/interlinked",
   "upstreamManifestUrl": "https://raw.githubusercontent.com/SamKeightley/interlinked/main/manifest.json",
   "posture": "standard",
@@ -42,11 +42,11 @@
     },
     ".agents/hooks.json": {
       "source": "templates/core/.agents/hooks.json",
-      "sha256": "8150a043bcdaea3d6798fcf23c79ca580130df26bd069c5c554ae5b6768651f4"
+      "sha256": "a0b9d841a9a3a59f043eb852dbabd670744346165983007af9058ab534e3f206"
     },
     ".agents/interlinked.py": {
       "source": "interlinked.py",
-      "sha256": "f55083f4ac4dcbd1c23858315b34aaeea91bf16e134f73432e5e98f8f5c94a32"
+      "sha256": "32abfc4d354dbd07098467b248fef6828c5a51c15f2468cfe1d5e18e8e79e677"
     },
     ".agents/rules/agent-legibility.md": {
       "source": "templates/core/.agents/rules/agent-legibility.md",

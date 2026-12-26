@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "hooks": {
+    "beforeShellExecution": [
+      {
+        "command": "python \".agents/interlinked.py\" hook --runtime cursor --event pre-tool --target .",
+        "timeout": 10,
+        "failClosed": false
+      }
+    ],
+    "afterShellExecution": [
+      {
+        "command": "python \".agents/interlinked.py\" hook --runtime cursor --event post-tool --target .",
+        "timeout": 10
+      }
+    ],
+    "afterFileEdit": [
+      {
+        "command": "python \".agents/interlinked.py\" hook --runtime cursor --event post-tool --target .",
+        "timeout": 10
+      }
+    ],
+    "stop": [
+      {
+        "command": "python \".agents/interlinked.py\" hook --runtime cursor --event stop --target .",
+        "timeout": 15
+      }
+    ]
+  }
+}

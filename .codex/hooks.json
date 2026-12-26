@@ -1,0 +1,54 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "_managedBy": "interlinked-managed-hook",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python \".agents/interlinked.py\" hook --runtime codex --event session-start --target .",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "_managedBy": "interlinked-managed-hook",
+        "matcher": "Bash|Edit|Write|ApplyPatch",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python \".agents/interlinked.py\" hook --runtime codex --event pre-tool --target .",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "_managedBy": "interlinked-managed-hook",
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python \".agents/interlinked.py\" hook --runtime codex --event post-tool --target .",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "_managedBy": "interlinked-managed-hook",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python \".agents/interlinked.py\" hook --runtime codex --event stop --target .",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}

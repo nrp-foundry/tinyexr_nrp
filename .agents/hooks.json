@@ -4,7 +4,7 @@
     "SessionStart": [
       {
         "type": "command",
-        "command": "python interlinked.py hook --event session-start --target ..",
+        "command": "python interlinked.py hook --runtime antigravity --event session-start --target ..",
         "timeout": 10
       }
     ],
@@ -14,7 +14,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python interlinked.py hook --event pre-tool --target ..",
+            "command": "python interlinked.py hook --runtime antigravity --event pre-tool --target ..",
             "timeout": 10
           }
         ]
@@ -26,7 +26,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python interlinked.py hook --event post-tool --target ..",
+            "command": "python interlinked.py hook --runtime antigravity --event post-tool --target ..",
             "timeout": 10
           }
         ]
@@ -35,7 +35,7 @@
     "Stop": [
       {
         "type": "command",
-        "command": "python interlinked.py hook --event stop --target ..",
+        "command": "python interlinked.py hook --runtime antigravity --event stop --target ..",
         "timeout": 15
       }
     ]

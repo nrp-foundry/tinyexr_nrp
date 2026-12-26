@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "hooks": {
+    "sessionStart": [
+      {
+        "type": "command",
+        "bash": "python \".agents/interlinked.py\" hook --runtime copilot --event session-start --target .",
+        "powershell": "python \".agents/interlinked.py\" hook --runtime copilot --event session-start --target .",
+        "timeoutSec": 10
+      }
+    ],
+    "preToolUse": [
+      {
+        "type": "command",
+        "bash": "python \".agents/interlinked.py\" hook --runtime copilot --event pre-tool --target .",
+        "powershell": "python \".agents/interlinked.py\" hook --runtime copilot --event pre-tool --target .",
+        "timeoutSec": 10
+      }
+    ],
+    "postToolUse": [
+      {
+        "type": "command",
+        "bash": "python \".agents/interlinked.py\" hook --runtime copilot --event post-tool --target .",
+        "powershell": "python \".agents/interlinked.py\" hook --runtime copilot --event post-tool --target .",
+        "timeoutSec": 10
+      }
+    ],
+    "sessionEnd": [
+      {
+        "type": "command",
+        "bash": "python \".agents/interlinked.py\" hook --runtime copilot --event stop --target .",
+        "powershell": "python \".agents/interlinked.py\" hook --runtime copilot --event stop --target .",
+        "timeoutSec": 15
+      }
+    ]
+  }
+}

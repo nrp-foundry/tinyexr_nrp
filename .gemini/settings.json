@@ -1,0 +1,60 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "_managedBy": "interlinked-managed-hook",
+        "matcher": "startup",
+        "hooks": [
+          {
+            "name": "interlinked-session-start",
+            "type": "command",
+            "command": "python \".agents/interlinked.py\" hook --runtime gemini --event session-start --target .",
+            "timeout": 10000
+          }
+        ]
+      }
+    ],
+    "BeforeTool": [
+      {
+        "_managedBy": "interlinked-managed-hook",
+        "matcher": "run_shell_command|write_file|replace",
+        "hooks": [
+          {
+            "name": "interlinked-before-tool",
+            "type": "command",
+            "command": "python \".agents/interlinked.py\" hook --runtime gemini --event pre-tool --target .",
+            "timeout": 10000
+          }
+        ]
+      }
+    ],
+    "AfterTool": [
+      {
+        "_managedBy": "interlinked-managed-hook",
+        "matcher": "run_shell_command",
+        "hooks": [
+          {
+            "name": "interlinked-after-tool",
+            "type": "command",
+            "command": "python \".agents/interlinked.py\" hook --runtime gemini --event post-tool --target .",
+            "timeout": 10000
+          }
+        ]
+      }
+    ],
+    "AfterAgent": [
+      {
+        "_managedBy": "interlinked-managed-hook",
+        "matcher": "",
+        "hooks": [
+          {
+            "name": "interlinked-after-agent",
+            "type": "command",
+            "command": "python \".agents/interlinked.py\" hook --runtime gemini --event stop --target .",
+            "timeout": 15000
+          }
+        ]
+      }
+    ]
+  }
+}

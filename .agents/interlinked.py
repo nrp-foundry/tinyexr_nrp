@@ -30,7 +30,7 @@ import webbrowser
 from pathlib import Path
 from typing import Any, BinaryIO, Iterable, TextIO
 
-CLI_FALLBACK_VERSION = "17.0.0"
+CLI_FALLBACK_VERSION = "18.0.0"
 SUBCOMMAND_ALIASES: dict[str, str] = {
     "status": "doctor",
     "health": "doctor",
@@ -100,8 +100,25 @@ INDEX_REL = ".agents/INDEX.md"
 FITNESS_REL = ".agents/fitness.json"
 AUTONOMY_REL = ".agents/autonomy.json"
 HOOKS_REL = ".agents/hooks.json"
+CURSOR_HOOKS_REL = ".cursor/hooks.json"
+OPENCODE_PLUGIN_REL = ".opencode/plugins/interlinked/index.js"
+GEMINI_SETTINGS_REL = ".gemini/settings.json"
+CODEX_HOOKS_REL = ".codex/hooks.json"
+COPILOT_HOOKS_REL = ".github/hooks/interlinked.json"
+WINDSURF_HOOKS_REL = ".windsurf/hooks.json"
 RECEIPT_REL = ".agents/.receipt.json"
 MCP_REL = ".mcp.json"
+HOOK_RUNTIMES: tuple[str, ...] = (
+    "antigravity",
+    "claude",
+    "cursor",
+    "opencode",
+    "gemini",
+    "codex",
+    "copilot",
+    "windsurf",
+)
+INSTALL_HOOK_AGENTS: tuple[str, ...] = ("git",) + HOOK_RUNTIMES
 TASKS_REL = ".agents/tasks.json"
 EMBED_CLI_REL = ".agents/interlinked.py"
 LEDGER_REL = "docs/assurance-ledger.md"
@@ -3608,10 +3625,22 @@ def _is_governance_companion_path(rel_posix: str) -> bool:
     rel = _posix(rel_posix)
     if _is_constitution_path(rel):
         return True
-    if rel in THIN_ROOT_SHIMS or rel in (".gitignore", ".cursorignore", ".github/pull_request_template.md"):
+    if rel in THIN_ROOT_SHIMS or rel in (".gitignore", ".cursorignore", ".mcp.json", ".github/pull_request_template.md"):
         return True
     return rel.startswith(
-        (".agents/", "docs/", ".cursor/", ".claude/", ".windsurf/", ".github/instructions/", ".github/prompts/")
+        (
+            ".agents/",
+            "docs/",
+            ".cursor/",
+            ".claude/",
+            ".opencode/",
+            ".gemini/",
+            ".codex/",
+            ".windsurf/",
+            ".github/hooks/",
+            ".github/instructions/",
+            ".github/prompts/",
+        )
     )
 
 
@@ -4207,8 +4236,35 @@ def _install_git_hooks(target: Path, script_path: Path, dry_run: bool, uninstall
     return actions
 
 
-def _install_claude_hooks(target: Path, script_path: Path, dry_run: bool, uninstall: bool) -> list[str]:
-    settings_path = target / ".claude" / "settings.json"
+def _hook_cmd_str(eff_script: str, runtime: str, event: str, target_arg: str = ".") -> str:
+    return f'python "{eff_script}" hook --runtime {runtime} --event {event} --target {target_arg}'
+
+
+def _is_managed_hook_entry(entry: Any, marker: str = "interlinked-managed-hook") -> bool:
+    if not isinstance(entry, dict):
+        return False
+    if entry.get("_managedBy") == marker:
+        return True
+    cmd_direct = str(entry.get("command") or entry.get("bash") or entry.get("script") or "")
+    if "interlinked.py" in cmd_direct and ("hook" in cmd_direct or "guard" in cmd_direct):
+        return True
+    for h in entry.get("hooks", []):
+        if isinstance(h, dict):
+            hc = str(h.get("command") or h.get("bash") or "")
+            if "interlinked.py" in hc and ("hook" in hc or "guard" in hc):
+                return True
+    return False
+
+
+def _merge_event_hook_map(
+    settings_path: Path,
+    target: Path,
+    event_entries: dict[str, list[dict[str, Any]]],
+    *,
+    dry_run: bool,
+    uninstall: bool,
+    version: int | None = None,
+) -> list[str]:
     data: dict[str, Any] = {}
     if settings_path.is_file():
         try:
@@ -4218,51 +4274,284 @@ def _install_claude_hooks(target: Path, script_path: Path, dry_run: bool, uninst
         except (OSError, json.JSONDecodeError) as exc:
             raise SystemExit(f"Error: invalid JSON in {settings_path}: {exc}")
 
-    eff_script = EMBED_CLI_REL if (target / EMBED_CLI_REL).is_file() else script_path.resolve().as_posix()
-    marker = "interlinked-managed-hook"
+    if version is not None and not uninstall and "version" not in data:
+        data["version"] = version
     hooks_obj = data.setdefault("hooks", {})
     if not isinstance(hooks_obj, dict):
         raise SystemExit(f"Error: 'hooks' in {settings_path} must be a JSON object")
 
-    pre_list = hooks_obj.get("PreToolUse", [])
-    if not isinstance(pre_list, list):
-        pre_list = []
+    for ev_name, new_items in event_entries.items():
+        cur_list = hooks_obj.get(ev_name, [])
+        if not isinstance(cur_list, list):
+            cur_list = []
+        cleaned = [e for e in cur_list if not _is_managed_hook_entry(e)]
+        if not uninstall:
+            cleaned.extend(new_items)
+        if cleaned:
+            hooks_obj[ev_name] = cleaned
+        else:
+            hooks_obj.pop(ev_name, None)
 
-    def is_managed(entry: Any) -> bool:
-        if not isinstance(entry, dict):
-            return False
-        if entry.get("_managedBy") == marker:
-            return True
-        for h in entry.get("hooks", []):
-            if isinstance(h, dict) and "interlinked.py" in str(h.get("command", "")) and "guard" in str(h.get("command", "")):
-                return True
-        return False
-
-    cleaned = [e for e in pre_list if not is_managed(e)]
-    if not uninstall:
-        cleaned.append(
-            {
-                "_managedBy": marker,
-                "matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit",
-                "hooks": [
-                    {
-                        "type": "command",
-                        "command": f'python "{eff_script}" guard --target . --claude-hook',
-                    }
-                ],
-            }
-        )
-
-    if cleaned:
-        hooks_obj["PreToolUse"] = cleaned
-    else:
-        hooks_obj.pop("PreToolUse", None)
     if not hooks_obj:
         data.pop("hooks", None)
 
+    rel = _posix(settings_path.relative_to(target))
+    if uninstall and (not data or list(data.keys()) == ["version"]):
+        if not dry_run and settings_path.is_file():
+            settings_path.unlink()
+        return [f"{'WOULD REMOVE' if dry_run else 'REMOVE'}: {rel}"]
+
     _write_text(settings_path, json.dumps(data, indent=2) + "\n", _detect_newline(target), dry_run)
     verb = "UNINSTALL" if uninstall else "INSTALL"
-    return [f"{'WOULD ' + verb if dry_run else verb}: {_posix(settings_path.relative_to(target))}"]
+    return [f"{'WOULD ' + verb if dry_run else verb}: {rel}"]
+
+
+def _install_claude_hooks(target: Path, script_path: Path, dry_run: bool, uninstall: bool) -> list[str]:
+    eff_script = EMBED_CLI_REL if (target / EMBED_CLI_REL).is_file() else script_path.resolve().as_posix()
+    marker = "interlinked-managed-hook"
+    events = {
+        "SessionStart": [
+            {
+                "_managedBy": marker,
+                "matcher": "",
+                "hooks": [{"type": "command", "command": _hook_cmd_str(eff_script, "claude", "session-start"), "timeout": 10}],
+            }
+        ],
+        "PreToolUse": [
+            {
+                "_managedBy": marker,
+                "matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit",
+                "hooks": [{"type": "command", "command": _hook_cmd_str(eff_script, "claude", "pre-tool"), "timeout": 10}],
+            }
+        ],
+        "PostToolUse": [
+            {
+                "_managedBy": marker,
+                "matcher": "Bash",
+                "hooks": [{"type": "command", "command": _hook_cmd_str(eff_script, "claude", "post-tool"), "timeout": 10}],
+            }
+        ],
+        "Stop": [
+            {
+                "_managedBy": marker,
+                "matcher": "",
+                "hooks": [{"type": "command", "command": _hook_cmd_str(eff_script, "claude", "stop"), "timeout": 15}],
+            }
+        ],
+    }
+    return _merge_event_hook_map(target / ".claude" / "settings.json", target, events, dry_run=dry_run, uninstall=uninstall)
+
+
+def _install_cursor_hooks(target: Path, script_path: Path, dry_run: bool, uninstall: bool) -> list[str]:
+    eff_script = EMBED_CLI_REL if (target / EMBED_CLI_REL).is_file() else script_path.resolve().as_posix()
+    events = {
+        "beforeShellExecution": [
+            {"command": _hook_cmd_str(eff_script, "cursor", "pre-tool"), "timeout": 10, "failClosed": False}
+        ],
+        "afterShellExecution": [
+            {"command": _hook_cmd_str(eff_script, "cursor", "post-tool"), "timeout": 10}
+        ],
+        "afterFileEdit": [
+            {"command": _hook_cmd_str(eff_script, "cursor", "post-tool"), "timeout": 10}
+        ],
+        "stop": [
+            {"command": _hook_cmd_str(eff_script, "cursor", "stop"), "timeout": 15}
+        ],
+    }
+    return _merge_event_hook_map(target / CURSOR_HOOKS_REL, target, events, dry_run=dry_run, uninstall=uninstall, version=1)
+
+
+def _install_gemini_hooks(target: Path, script_path: Path, dry_run: bool, uninstall: bool) -> list[str]:
+    eff_script = EMBED_CLI_REL if (target / EMBED_CLI_REL).is_file() else script_path.resolve().as_posix()
+    marker = "interlinked-managed-hook"
+    events = {
+        "SessionStart": [
+            {
+                "_managedBy": marker,
+                "matcher": "startup",
+                "hooks": [{"name": "interlinked-session-start", "type": "command", "command": _hook_cmd_str(eff_script, "gemini", "session-start"), "timeout": 10000}],
+            }
+        ],
+        "BeforeTool": [
+            {
+                "_managedBy": marker,
+                "matcher": "run_shell_command|write_file|replace",
+                "hooks": [{"name": "interlinked-before-tool", "type": "command", "command": _hook_cmd_str(eff_script, "gemini", "pre-tool"), "timeout": 10000}],
+            }
+        ],
+        "AfterTool": [
+            {
+                "_managedBy": marker,
+                "matcher": "run_shell_command",
+                "hooks": [{"name": "interlinked-after-tool", "type": "command", "command": _hook_cmd_str(eff_script, "gemini", "post-tool"), "timeout": 10000}],
+            }
+        ],
+        "AfterAgent": [
+            {
+                "_managedBy": marker,
+                "matcher": "",
+                "hooks": [{"name": "interlinked-after-agent", "type": "command", "command": _hook_cmd_str(eff_script, "gemini", "stop"), "timeout": 15000}],
+            }
+        ],
+    }
+    return _merge_event_hook_map(target / GEMINI_SETTINGS_REL, target, events, dry_run=dry_run, uninstall=uninstall)
+
+
+def _install_codex_hooks(target: Path, script_path: Path, dry_run: bool, uninstall: bool) -> list[str]:
+    eff_script = EMBED_CLI_REL if (target / EMBED_CLI_REL).is_file() else script_path.resolve().as_posix()
+    marker = "interlinked-managed-hook"
+    events = {
+        "SessionStart": [
+            {
+                "_managedBy": marker,
+                "hooks": [{"type": "command", "command": _hook_cmd_str(eff_script, "codex", "session-start"), "timeout": 10}],
+            }
+        ],
+        "PreToolUse": [
+            {
+                "_managedBy": marker,
+                "matcher": "Bash|Edit|Write|ApplyPatch",
+                "hooks": [{"type": "command", "command": _hook_cmd_str(eff_script, "codex", "pre-tool"), "timeout": 10}],
+            }
+        ],
+        "PostToolUse": [
+            {
+                "_managedBy": marker,
+                "matcher": "Bash",
+                "hooks": [{"type": "command", "command": _hook_cmd_str(eff_script, "codex", "post-tool"), "timeout": 10}],
+            }
+        ],
+        "Stop": [
+            {
+                "_managedBy": marker,
+                "hooks": [{"type": "command", "command": _hook_cmd_str(eff_script, "codex", "stop"), "timeout": 15}],
+            }
+        ],
+    }
+    return _merge_event_hook_map(target / CODEX_HOOKS_REL, target, events, dry_run=dry_run, uninstall=uninstall)
+
+
+def _install_copilot_hooks(target: Path, script_path: Path, dry_run: bool, uninstall: bool) -> list[str]:
+    eff_script = EMBED_CLI_REL if (target / EMBED_CLI_REL).is_file() else script_path.resolve().as_posix()
+    def _cop_entry(ev: str, timeout: int = 10) -> dict[str, Any]:
+        cmd = _hook_cmd_str(eff_script, "copilot", ev)
+        return {"type": "command", "bash": cmd, "powershell": cmd, "timeoutSec": timeout}
+
+    events = {
+        "sessionStart": [_cop_entry("session-start", 10)],
+        "preToolUse": [_cop_entry("pre-tool", 10)],
+        "postToolUse": [_cop_entry("post-tool", 10)],
+        "sessionEnd": [_cop_entry("stop", 15)],
+    }
+    return _merge_event_hook_map(target / COPILOT_HOOKS_REL, target, events, dry_run=dry_run, uninstall=uninstall, version=1)
+
+
+def _install_windsurf_hooks(target: Path, script_path: Path, dry_run: bool, uninstall: bool) -> list[str]:
+    eff_script = EMBED_CLI_REL if (target / EMBED_CLI_REL).is_file() else script_path.resolve().as_posix()
+    events = {
+        "pre_run_command": [
+            {"name": "interlinked-pre-run", "command": _hook_cmd_str(eff_script, "windsurf", "pre-tool"), "enabled": True}
+        ],
+        "post_run_command": [
+            {"name": "interlinked-post-run", "command": _hook_cmd_str(eff_script, "windsurf", "post-tool"), "enabled": True}
+        ],
+        "pre_write_code": [
+            {"name": "interlinked-pre-write", "command": _hook_cmd_str(eff_script, "windsurf", "pre-tool"), "enabled": True}
+        ],
+        "post_write_code": [
+            {"name": "interlinked-post-write", "command": _hook_cmd_str(eff_script, "windsurf", "post-tool"), "enabled": True}
+        ],
+    }
+    return _merge_event_hook_map(target / WINDSURF_HOOKS_REL, target, events, dry_run=dry_run, uninstall=uninstall)
+
+
+def _build_opencode_plugin_js(eff_script: str) -> str:
+    script_json = json.dumps(eff_script)
+    return (
+        "// interlinked-managed-hook: OpenCode native lifecycle plugin (zero npm deps; supports v1 & v2).\n"
+        'import { execFileSync } from "node:child_process";\n\n'
+        f"const INTERLINKED_SCRIPT = {script_json};\n\n"
+        "function runInterlinkedHook(dir, eventName, payload) {\n"
+        "  for (const py of [\"python3\", \"python\"]) {\n"
+        "    try {\n"
+        "      const out = execFileSync(\n"
+        "        py,\n"
+        "        [INTERLINKED_SCRIPT, \"hook\", \"--runtime\", \"opencode\", \"--event\", eventName, \"--target\", dir],\n"
+        "        { input: JSON.stringify(payload || {}), encoding: \"utf8\", timeout: 10000 }\n"
+        "      );\n"
+        "      return out && out.trim() ? JSON.parse(out.trim()) : {};\n"
+        "    } catch (err) {\n"
+        "      if (err && err.code === \"ENOENT\") continue;\n"
+        "      return {};\n"
+        "    }\n"
+        "  }\n"
+        "  return {};\n"
+        "}\n\n"
+        "// OpenCode v1 functional plugin export\n"
+        "export const InterlinkedPlugin = async ({ directory } = {}) => {\n"
+        "  const dir = directory || process.cwd();\n"
+        "  runInterlinkedHook(dir, \"session-start\", {});\n"
+        "  return {\n"
+        "    \"tool.execute.before\": async (input, output) => {\n"
+        "      const res = runInterlinkedHook(dir, \"pre-tool\", { tool: input?.tool, args: output?.args || input?.args || {} });\n"
+        "      if (res && res.decision === \"deny\") {\n"
+        "        throw new Error(res.reason || \"Blocked by interlinked autonomy/guard policy.\");\n"
+        "      }\n"
+        "    },\n"
+        "    \"tool.execute.after\": async (input, output) => {\n"
+        "      runInterlinkedHook(dir, \"post-tool\", { tool: input?.tool, args: output?.args || input?.args || {}, error: output?.error || \"\" });\n"
+        "    },\n"
+        "    event: async ({ event }) => {\n"
+        "      if (event?.type === \"session.idle\") {\n"
+        "        runInterlinkedHook(dir, \"stop\", { terminationReason: \"NO_TOOL_CALL\" });\n"
+        "      }\n"
+        "    },\n"
+        "  };\n"
+        "};\n\n"
+        "// OpenCode v2 Plugin.define-compatible default export\n"
+        "export default {\n"
+        "  id: \"interlinked\",\n"
+        "  async setup(ctx) {\n"
+        "    const dir = ctx?.directory || process.cwd();\n"
+        "    runInterlinkedHook(dir, \"session-start\", {});\n"
+        "    if (ctx?.tool?.hook) {\n"
+        "      await ctx.tool.hook(\"execute.before\", async (ev) => {\n"
+        "        const res = runInterlinkedHook(dir, \"pre-tool\", { tool: ev?.tool, args: ev?.input || ev?.args || {} });\n"
+        "        if (res && res.decision === \"deny\") {\n"
+        "          throw new Error(res.reason || \"Blocked by interlinked autonomy/guard policy.\");\n"
+        "        }\n"
+        "      });\n"
+        "      await ctx.tool.hook(\"execute.after\", async (ev) => {\n"
+        "        runInterlinkedHook(dir, \"post-tool\", { tool: ev?.tool, args: ev?.input || ev?.args || {}, error: ev?.error || \"\" });\n"
+        "      });\n"
+        "    }\n"
+        "    if (ctx?.event?.subscribe) {\n"
+        "      await ctx.event.subscribe(async (ev) => {\n"
+        "        if (ev?.type === \"session.idle\") {\n"
+        "          runInterlinkedHook(dir, \"stop\", { terminationReason: \"NO_TOOL_CALL\" });\n"
+        "        }\n"
+        "      });\n"
+        "    }\n"
+        "  },\n"
+        "};\n"
+    )
+
+
+def _install_opencode_hooks(target: Path, script_path: Path, dry_run: bool, uninstall: bool) -> list[str]:
+    eff_script = EMBED_CLI_REL if (target / EMBED_CLI_REL).is_file() else script_path.resolve().as_posix()
+    plug_path = target / OPENCODE_PLUGIN_REL
+    if uninstall:
+        if not plug_path.is_file():
+            return []
+        if not dry_run:
+            plug_path.unlink()
+            try:
+                plug_path.parent.rmdir()
+            except OSError:
+                pass
+        return [f"{'WOULD REMOVE' if dry_run else 'REMOVE'}: {OPENCODE_PLUGIN_REL}"]
+    _write_text(plug_path, _build_opencode_plugin_js(eff_script), "\n", dry_run)
+    return [f"{'WOULD INSTALL' if dry_run else 'INSTALL'}: {OPENCODE_PLUGIN_REL}"]
 
 
 def _build_antigravity_hooks_entry() -> dict[str, Any]:
@@ -4271,7 +4560,7 @@ def _build_antigravity_hooks_entry() -> dict[str, Any]:
         "SessionStart": [
             {
                 "type": "command",
-                "command": "python interlinked.py hook --event session-start --target ..",
+                "command": "python interlinked.py hook --runtime antigravity --event session-start --target ..",
                 "timeout": 10,
             }
         ],
@@ -4281,7 +4570,7 @@ def _build_antigravity_hooks_entry() -> dict[str, Any]:
                 "hooks": [
                     {
                         "type": "command",
-                        "command": "python interlinked.py hook --event pre-tool --target ..",
+                        "command": "python interlinked.py hook --runtime antigravity --event pre-tool --target ..",
                         "timeout": 10,
                     }
                 ],
@@ -4293,7 +4582,7 @@ def _build_antigravity_hooks_entry() -> dict[str, Any]:
                 "hooks": [
                     {
                         "type": "command",
-                        "command": "python interlinked.py hook --event post-tool --target ..",
+                        "command": "python interlinked.py hook --runtime antigravity --event post-tool --target ..",
                         "timeout": 10,
                     }
                 ],
@@ -4302,7 +4591,7 @@ def _build_antigravity_hooks_entry() -> dict[str, Any]:
         "Stop": [
             {
                 "type": "command",
-                "command": "python interlinked.py hook --event stop --target ..",
+                "command": "python interlinked.py hook --runtime antigravity --event stop --target ..",
                 "timeout": 15,
             }
         ],
@@ -4336,19 +4625,61 @@ def _install_antigravity_hooks(target: Path, dry_run: bool, uninstall: bool) -> 
     return [f"{'WOULD INSTALL' if dry_run else 'INSTALL'}: {HOOKS_REL}"]
 
 
+def _resolve_hook_agents(agent_spec: str) -> list[str]:
+    raw = str(agent_spec or "git").strip().lower()
+    if raw == "all":
+        return list(INSTALL_HOOK_AGENTS)
+    if raw == "agents":
+        return list(HOOK_RUNTIMES)
+    parts = [p.strip().lower() for p in raw.split(",") if p.strip()]
+    out: list[str] = []
+    for p in parts:
+        if p == "all":
+            return list(INSTALL_HOOK_AGENTS)
+        if p == "agents":
+            out.extend(HOOK_RUNTIMES)
+            continue
+        if p not in INSTALL_HOOK_AGENTS:
+            hint = _did_you_mean(p, list(INSTALL_HOOK_AGENTS) + ["agents", "all"])
+            raise SystemExit(
+                f"Error: unknown hook agent '{p}'{hint} (expected one of {', '.join(INSTALL_HOOK_AGENTS)}, agents, all)"
+            )
+        out.append(p)
+    return _dedup(out)
+
+
+def _install_hooks_for_agents(
+    target: Path, script_path: Path, agents: list[str], *, dry_run: bool, uninstall: bool
+) -> list[str]:
+    actions: list[str] = []
+    if "git" in agents:
+        actions.extend(_install_git_hooks(target, script_path, dry_run, uninstall))
+    if "antigravity" in agents:
+        actions.extend(_install_antigravity_hooks(target, dry_run, uninstall))
+    if "claude" in agents:
+        actions.extend(_install_claude_hooks(target, script_path, dry_run, uninstall))
+    if "cursor" in agents:
+        actions.extend(_install_cursor_hooks(target, script_path, dry_run, uninstall))
+    if "opencode" in agents:
+        actions.extend(_install_opencode_hooks(target, script_path, dry_run, uninstall))
+    if "gemini" in agents:
+        actions.extend(_install_gemini_hooks(target, script_path, dry_run, uninstall))
+    if "codex" in agents:
+        actions.extend(_install_codex_hooks(target, script_path, dry_run, uninstall))
+    if "copilot" in agents:
+        actions.extend(_install_copilot_hooks(target, script_path, dry_run, uninstall))
+    if "windsurf" in agents:
+        actions.extend(_install_windsurf_hooks(target, script_path, dry_run, uninstall))
+    return actions
+
+
 def cmd_install_hooks(args: argparse.Namespace) -> int:
     target = Path(args.target).resolve()
     script_path = Path(args.kit_root).resolve() / "interlinked.py"
     if not script_path.is_file():
         script_path = Path(__file__).resolve()
-    agents = ["git", "claude", "antigravity"] if args.agent == "all" else [args.agent]
-    actions: list[str] = []
-    if "git" in agents:
-        actions.extend(_install_git_hooks(target, script_path, args.dry_run, args.uninstall))
-    if "claude" in agents:
-        actions.extend(_install_claude_hooks(target, script_path, args.dry_run, args.uninstall))
-    if "antigravity" in agents:
-        actions.extend(_install_antigravity_hooks(target, args.dry_run, args.uninstall))
+    agents = _resolve_hook_agents(args.agent)
+    actions = _install_hooks_for_agents(target, script_path, agents, dry_run=args.dry_run, uninstall=args.uninstall)
     for act in actions:
         print(act)
     return 0
@@ -4906,6 +5237,12 @@ def _evaluate_autonomy_show(target: Path) -> dict[str, Any]:
         "hooksInstalled": {
             "antigravity": (target / HOOKS_REL).is_file() and "interlinked" in (target / HOOKS_REL).read_text(encoding="utf-8", errors="ignore"),
             "claude": (target / ".claude/settings.json").is_file() and "interlinked" in (target / ".claude/settings.json").read_text(encoding="utf-8", errors="ignore"),
+            "cursor": (target / CURSOR_HOOKS_REL).is_file() and "interlinked" in (target / CURSOR_HOOKS_REL).read_text(encoding="utf-8", errors="ignore"),
+            "opencode": (target / OPENCODE_PLUGIN_REL).is_file() and "interlinked" in (target / OPENCODE_PLUGIN_REL).read_text(encoding="utf-8", errors="ignore"),
+            "gemini": (target / GEMINI_SETTINGS_REL).is_file() and "interlinked" in (target / GEMINI_SETTINGS_REL).read_text(encoding="utf-8", errors="ignore"),
+            "codex": (target / CODEX_HOOKS_REL).is_file() and "interlinked" in (target / CODEX_HOOKS_REL).read_text(encoding="utf-8", errors="ignore"),
+            "copilot": (target / COPILOT_HOOKS_REL).is_file() and "interlinked" in (target / COPILOT_HOOKS_REL).read_text(encoding="utf-8", errors="ignore"),
+            "windsurf": (target / WINDSURF_HOOKS_REL).is_file() and "interlinked" in (target / WINDSURF_HOOKS_REL).read_text(encoding="utf-8", errors="ignore"),
             "git": _git_dir(target).is_dir() and (_git_dir(target) / "hooks/pre-commit").is_file() and HOOK_START in (_git_dir(target) / "hooks/pre-commit").read_text(encoding="utf-8", errors="ignore"),
         },
     }
@@ -5175,148 +5512,310 @@ def cmd_receipt(args: argparse.Namespace) -> int:
     return 0
 
 
-def _handle_antigravity_hook(target: Path, event_name: str, stdin_text: str) -> dict[str, Any]:
-    """Process Antigravity .agents/hooks.json stdin payload and return strict camelCase protojson dict."""
-    target = target.resolve()
+def _parse_hook_stdin(stdin_text: str) -> dict[str, Any]:
+    """Parse hook stdin JSON safely, stripping Windows UTF-8 BOM (Cursor/PowerShell quirk)."""
+    cleaned = stdin_text.lstrip("\ufeff").strip()
+    if not cleaned:
+        return {}
     try:
-        payload = json.loads(stdin_text) if stdin_text.strip() else {}
-        if not isinstance(payload, dict):
-            payload = {}
+        loaded = json.loads(cleaned)
+        return loaded if isinstance(loaded, dict) else {}
     except json.JSONDecodeError:
-        payload = {}
+        return {}
 
-    ev = event_name.strip().lower()
-    if ev == "session-start":
-        rec = _evaluate_receipt(target)
-        tpath = _tasks_path(target, None)
-        ready_cnt = 0
-        if tpath.is_file():
+
+def _evaluate_hook_session_start_msg(target: Path, runtime: str) -> str:
+    rec = _evaluate_receipt(target)
+    tpath = _tasks_path(target, None)
+    ready_cnt = 0
+    if tpath.is_file():
+        try:
+            tdoc = _load_tasks_doc(tpath)
+            done_ids = {t.get("id") for t in tdoc.get("tasks", []) if t.get("status") == "done"}
+            ready_cnt = sum(
+                1
+                for t in tdoc.get("tasks", [])
+                if t.get("status") == "open" and all(d in done_ids for d in t.get("depends", []))
+            )
+        except (OSError, ValueError, json.JSONDecodeError):
+            pass
+    _record_receipt(target, f"hook:{runtime}:session-start", ok=True, detail=f"L{rec['autonomy']['level']}", source="hook")
+    return (
+        f"[interlinked v{rec['version']} | runtime={runtime} | autonomy=L{rec['autonomy']['level']}({rec['autonomy']['profile']}) "
+        f"| posture={rec['posture']} | ready_tasks={ready_cnt}] "
+        "Follow AGENTS.md and .agents/INDEX.md. Execute approved plans continuously without pausing between subtasks "
+        "(record reversible [ASSUMPTION] defaults instead of stalling). Run `python .agents/interlinked.py` gates "
+        "(impact/orchestrate/run/verify/guard) and include the 1-line receipt footer on Tier 2/3 work."
+    )
+
+
+def _evaluate_hook_pre_tool(
+    target: Path,
+    runtime: str,
+    *,
+    kind: str,
+    command: str = "",
+    file_path: str = "",
+    tool_name: str = "",
+) -> dict[str, Any]:
+    posture = _load_posture(target)
+    auto = _load_autonomy_config(target)
+    lvl = int(auto["level"])
+
+    if kind == "edit":
+        if posture == "locked":
+            reason = f"[interlinked:locked] Blocked {tool_name or 'file edit'}: repository posture is 'locked'."
+            _record_receipt(target, f"hook:{runtime}:pre-tool", ok=False, detail=reason[:120], source="hook")
+            return {"decision": "deny", "reason": reason, "permissionOverrides": []}
+        if posture == "raised" and file_path:
+            fp_p = Path(file_path)
             try:
-                tdoc = _load_tasks_doc(tpath)
-                done_ids = {t.get("id") for t in tdoc.get("tasks", []) if t.get("status") == "done"}
-                ready_cnt = sum(
-                    1
-                    for t in tdoc.get("tasks", [])
-                    if t.get("status") == "open" and all(d in done_ids for d in t.get("depends", []))
-                )
-            except (OSError, ValueError, json.JSONDecodeError):
-                pass
-        _record_receipt(target, "hook:session-start", ok=True, detail=f"L{rec['autonomy']['level']}", source="hook")
-        msg = (
-            f"[interlinked v{rec['version']} | autonomy=L{rec['autonomy']['level']}({rec['autonomy']['profile']}) "
-            f"| posture={rec['posture']} | ready_tasks={ready_cnt}] "
-            "Follow AGENTS.md and .agents/INDEX.md. Execute approved plans continuously without pausing between subtasks "
-            "(record reversible [ASSUMPTION] defaults instead of stalling). Run `python .agents/interlinked.py` gates "
-            "(impact/orchestrate/run/verify/guard) and include the 1-line receipt footer on Tier 2/3 work."
-        )
-        return {"injectSteps": [{"systemMessage": {"systemMessage": msg}}]}
+                rel_fp = _posix(fp_p.resolve().relative_to(target)) if fp_p.is_absolute() else _posix(fp_p)
+            except ValueError:
+                rel_fp = _posix(fp_p)
+            if _is_constitution_path(rel_fp):
+                reason = f"[interlinked:raised] Blocked unapproved edit on constitution file '{rel_fp}'."
+                _record_receipt(target, f"hook:{runtime}:pre-tool", ok=False, detail=reason[:120], source="hook")
+                return {"decision": "deny", "reason": reason, "permissionOverrides": []}
+        if lvl < 2:
+            return {
+                "decision": "ask",
+                "reason": f"[interlinked:autonomy L{lvl} ({auto['profile']})] Confirm file edit ({tool_name or file_path}).",
+                "permissionOverrides": [],
+            }
+        return {"decision": "allow", "reason": "", "permissionOverrides": []}
+
+    if kind == "command" and command:
+        res = _evaluate_autonomy_command(target, command)
+        if res["decision"] == "deny":
+            _record_receipt(target, f"hook:{runtime}:pre-tool", ok=False, detail=res["reason"][:120], source="hook")
+        elif "interlinked.py" in command:
+            _record_receipt(target, f"hook:{runtime}:pre-tool", ok=True, detail="interlinked CLI", source="hook")
+        if res["decision"] != "deny" and _guard_patterns()["git_commit"].search(command):
+            grd = _evaluate_guard(target, staged=True)
+            if not grd["ok"]:
+                msgs = "; ".join(v["message"] for v in grd["violations"])
+                reason = f"[interlinked:guard] Blocked git commit: {msgs}"
+                _record_receipt(target, f"hook:{runtime}:pre-tool", ok=False, detail=reason[:120], source="hook")
+                return {"decision": "deny", "reason": reason, "permissionOverrides": []}
+        return {
+            "decision": res["decision"],
+            "reason": res["reason"],
+            "permissionOverrides": res.get("permissionOverrides", []),
+        }
+
+    return {"decision": "allow", "reason": "", "permissionOverrides": []}
+
+
+def _evaluate_hook_stop(target: Path, runtime: str, *, continuation_active: bool = False, termination_reason: str = "NO_TOOL_CALL") -> tuple[bool, str]:
+    if continuation_active or termination_reason != "NO_TOOL_CALL":
+        return False, ""
+    auto = _load_autonomy_config(target)
+    if auto["stopGate"] == "off":
+        return False, ""
+    changed = _git_changed_files(target)
+    if not changed:
+        return False, ""
+    if any(_is_constitution_path(c) for c in changed):
+        chk = _evaluate_check(target)
+        if not chk["ok"]:
+            reason = "[interlinked Stop Gate] Harness validation failed on modified governance files: " + "; ".join(chk["errors"][:3])
+            _record_receipt(target, f"hook:{runtime}:stop", ok=False, detail=f"{len(chk['errors'])} check errors", source="hook")
+            return True, reason
+    if auto["stopGate"] == "enforce":
+        ver = _evaluate_verify(target, changed=True)
+        if not ver["ok"]:
+            errs = ver["errors"][:2] + [v["message"] for v in ver.get("fitnessViolations", [])[:2]]
+            reason = "[interlinked Stop Gate] Fix changed-file fitness violations before finishing: " + "; ".join(errs)
+            _record_receipt(target, f"hook:{runtime}:stop", ok=False, detail="fitness violations", source="hook")
+            return True, reason
+    return False, ""
+
+
+def _extract_tool_action(runtime: str, payload: dict[str, Any]) -> tuple[str, str, str, str]:
+    """Extract (kind='command'|'edit'|'other', command, file_path, tool_name) across all 8 agent runtimes."""
+    edit_names = {
+        "edit",
+        "write",
+        "multiedit",
+        "notebookedit",
+        "edit_file",
+        "write_file",
+        "replace",
+        "replace_file_content",
+        "multi_replace_file_content",
+        "applypatch",
+        "apply_patch",
+        "pre_write_code",
+        "create_file",
+    }
+    cmd_names = {"bash", "run_command", "run_shell_command", "shell", "terminal", "powershell", "pre_run_command"}
+
+    if runtime == "antigravity":
+        tcall = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
+        tname = str(tcall.get("name", "") or "").strip()
+        targs = tcall.get("args") if isinstance(tcall.get("args"), dict) else {}
+    elif runtime == "cursor":
+        if "command" in payload or str(payload.get("hook_event_name", "")) == "beforeShellExecution":
+            return "command", str(payload.get("command", "") or "").strip(), "", "beforeShellExecution"
+        return "other", "", str(payload.get("file_path", "") or ""), str(payload.get("hook_event_name", ""))
+    elif runtime == "windsurf":
+        tinfo = payload.get("tool_info") if isinstance(payload.get("tool_info"), dict) else {}
+        if "command_line" in tinfo or "command" in tinfo:
+            return "command", str(tinfo.get("command_line") or tinfo.get("command") or "").strip(), "", "pre_run_command"
+        if "file_path" in tinfo or "path" in tinfo:
+            return "edit", "", str(tinfo.get("file_path") or tinfo.get("path") or "").strip(), "pre_write_code"
+        return "other", "", "", ""
+    elif runtime == "copilot":
+        tname = str(payload.get("toolName") or payload.get("tool_name") or "").strip()
+        raw_args = payload.get("toolArgs") if "toolArgs" in payload else payload.get("tool_input", {})
+        if isinstance(raw_args, str):
+            try:
+                targs = json.loads(raw_args)
+                if not isinstance(targs, dict):
+                    targs = {"command": raw_args}
+            except json.JSONDecodeError:
+                targs = {"command": raw_args}
+        elif isinstance(raw_args, dict):
+            targs = raw_args
+        else:
+            targs = {}
+    elif runtime == "opencode":
+        tname = str(payload.get("tool") or payload.get("tool_name") or "").strip()
+        targs = payload.get("args") if isinstance(payload.get("args"), dict) else {}
+    else:
+        # claude, codex, gemini
+        tname = str(payload.get("tool_name") or payload.get("toolName") or "").strip()
+        targs = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+
+    tlow = tname.lower()
+    if tlow in edit_names:
+        fp = str(targs.get("file_path") or targs.get("filePath") or targs.get("path") or targs.get("Path") or targs.get("TargetFile") or "").strip()
+        return "edit", "", fp, tname
+    if tlow in cmd_names or "command" in targs or "CommandLine" in targs:
+        cmd = str(targs.get("CommandLine") or targs.get("command") or targs.get("cmd") or "").strip()
+        return "command", cmd, "", tname
+    return "other", "", "", tname
+
+
+def _dispatch_runtime_hook(target: Path, runtime: str, event_name: str, stdin_text: str) -> tuple[int, dict[str, Any], str]:
+    """Unified multi-runtime hook dispatcher returning (exit_code, stdout_json_dict, stderr_msg)."""
+    target = target.resolve()
+    rt = runtime.strip().lower()
+    ev = event_name.strip().lower()
+    payload = _parse_hook_stdin(stdin_text)
+
+    if ev == "session-start":
+        msg = _evaluate_hook_session_start_msg(target, rt)
+        if rt == "antigravity":
+            return 0, {"injectSteps": [{"systemMessage": {"systemMessage": msg}}]}, ""
+        if rt == "claude":
+            return 0, {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": msg}}, ""
+        if rt == "codex":
+            return 0, {"additionalContext": msg}, ""
+        if rt in ("gemini", "opencode"):
+            return 0, {"systemMessage": msg}, ""
+        return 0, {}, ""
 
     if ev == "pre-tool":
-        tcall = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
-        tname = str(tcall.get("name", "") or "").strip()
-        targs = tcall.get("args") if isinstance(tcall.get("args"), dict) else {}
-        posture = _load_posture(target)
-        auto = _load_autonomy_config(target)
-        lvl = int(auto["level"])
+        kind, cmd, fp, tname = _extract_tool_action(rt, payload)
+        if kind == "other":
+            return 0, {}, ""
+        res = _evaluate_hook_pre_tool(target, rt, kind=kind, command=cmd, file_path=fp, tool_name=tname)
+        dec = res["decision"]
+        reason = res["reason"]
 
-        mutating_tools = {"edit_file", "write_file", "replace_file_content", "multi_replace_file_content"}
-        if tname in mutating_tools:
-            if posture == "locked":
-                _record_receipt(target, "hook:pre-tool", ok=False, detail=f"denied {tname} (locked)", source="hook")
-                return {
-                    "decision": "deny",
-                    "reason": f"[interlinked:locked] Blocked {tname}: repository posture is 'locked'.",
-                }
-            raw_fp = str(targs.get("Path") or targs.get("TargetFile") or targs.get("file_path") or "").strip()
-            if posture == "raised" and raw_fp:
-                fp_p = Path(raw_fp)
-                try:
-                    rel_fp = _posix(fp_p.resolve().relative_to(target)) if fp_p.is_absolute() else _posix(fp_p)
-                except ValueError:
-                    rel_fp = _posix(fp_p)
-                if _is_constitution_path(rel_fp):
-                    _record_receipt(target, "hook:pre-tool", ok=False, detail=f"denied constitution edit {rel_fp}", source="hook")
-                    return {
-                        "decision": "deny",
-                        "reason": f"[interlinked:raised] Blocked unapproved edit on constitution file '{rel_fp}'.",
-                    }
-            if lvl < 2:
-                return {
-                    "decision": "ask",
-                    "reason": f"[interlinked:autonomy L{lvl} ({auto['profile']})] Confirm file edit ({tname}).",
-                }
-            return {"decision": "allow"}
-
-        if tname == "run_command":
-            cmd_line = str(targs.get("CommandLine") or targs.get("command") or "").strip()
-            if not cmd_line:
-                return {}
-            res = _evaluate_autonomy_command(target, cmd_line)
-            if res["decision"] == "deny":
-                _record_receipt(target, "hook:pre-tool", ok=False, detail=res["reason"][:120], source="hook")
-            elif "interlinked.py" in cmd_line:
-                _record_receipt(target, "hook:pre-tool", ok=True, detail="interlinked CLI", source="hook")
-            out: dict[str, Any] = {"decision": res["decision"], "reason": res["reason"]}
+        if rt == "antigravity":
+            out: dict[str, Any] = {"decision": dec}
+            if reason:
+                out["reason"] = reason
             if res.get("permissionOverrides"):
                 out["permissionOverrides"] = res["permissionOverrides"]
-            return out
+            return 0, out, ""
 
-        return {}
+        if rt == "claude":
+            if dec == "deny":
+                return 2, {}, reason
+            return 0, {
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": dec,
+                    "permissionDecisionReason": reason,
+                }
+            }, ""
+
+        if rt == "cursor":
+            out_c = {"permission": dec, "user_message": reason, "agent_message": reason}
+            return (2 if dec == "deny" else 0), out_c, (reason if dec == "deny" else "")
+
+        if rt == "opencode":
+            return 0, {"decision": dec, "reason": reason}, ""
+
+        if rt == "gemini":
+            if dec == "deny":
+                return 0, {"decision": "deny", "reason": reason, "systemMessage": reason}, ""
+            return 0, {"decision": "allow"}, ""
+
+        if rt == "codex":
+            if dec == "deny":
+                return 2, {}, reason
+            return 0, {"decision": dec, "reason": reason}, ""
+
+        if rt == "copilot":
+            # Copilot preToolUse is fail-closed on non-zero exit -> ALWAYS exit 0 with permissionDecision JSON
+            return 0, {"permissionDecision": dec, "permissionDecisionReason": reason}, ""
+
+        if rt == "windsurf":
+            if dec == "deny":
+                return 2, {}, reason
+            return 0, {}, ""
+
+        return 0, {}, ""
 
     if ev == "post-tool":
-        tcall = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
-        tname = str(tcall.get("name", "") or "").strip()
-        targs = tcall.get("args") if isinstance(tcall.get("args"), dict) else {}
+        kind, cmd, _, _ = _extract_tool_action(rt, payload)
         err = str(payload.get("error", "") or "").strip()
-        if tname == "run_command":
-            cmd_line = str(targs.get("CommandLine") or targs.get("command") or "").strip()
-            if "interlinked.py" in cmd_line:
-                _record_receipt(target, "hook:post-tool", ok=(not err), detail=cmd_line[:100], source="hook")
-        return {}
+        if kind == "command" and "interlinked.py" in cmd:
+            _record_receipt(target, f"hook:{rt}:post-tool", ok=(not err), detail=cmd[:100], source="hook")
+        return 0, {}, ""
 
     if ev == "stop":
-        if payload.get("continuationActive"):
-            return {}
+        cont_active = bool(payload.get("continuationActive") or payload.get("stop_hook_active"))
         term_reason = str(payload.get("terminationReason", "NO_TOOL_CALL") or "NO_TOOL_CALL")
-        if term_reason != "NO_TOOL_CALL":
-            return {}
-        auto = _load_autonomy_config(target)
-        if auto["stopGate"] == "off":
-            return {}
-        changed = _git_changed_files(target)
-        if not changed:
-            return {}
-        if any(_is_constitution_path(c) for c in changed):
-            chk = _evaluate_check(target)
-            if not chk["ok"]:
-                _record_receipt(target, "hook:stop", ok=False, detail=f"{len(chk['errors'])} check errors", source="hook")
-                return {
-                    "decision": "continue",
-                    "reason": (
-                        "[interlinked Stop Gate] Harness validation failed on modified governance files: "
-                        + "; ".join(chk["errors"][:3])
-                    ),
-                }
-        if auto["stopGate"] == "enforce":
-            ver = _evaluate_verify(target, changed=True)
-            if not ver["ok"]:
-                errs = ver["errors"][:2] + [v["message"] for v in ver.get("fitnessViolations", [])[:2]]
-                _record_receipt(target, "hook:stop", ok=False, detail="fitness violations", source="hook")
-                return {
-                    "decision": "continue",
-                    "reason": "[interlinked Stop Gate] Fix changed-file fitness violations before finishing: " + "; ".join(errs),
-                }
-        return {}
+        should_cont, reason = _evaluate_hook_stop(target, rt, continuation_active=cont_active, termination_reason=term_reason)
+        if not should_cont:
+            return 0, {}, ""
+        if rt == "antigravity":
+            return 0, {"decision": "continue", "reason": reason}, ""
+        if rt in ("claude", "codex"):
+            return 2, {"decision": "block", "reason": reason}, reason
+        if rt == "gemini":
+            return 0, {"decision": "deny", "reason": reason}, ""
+        if rt == "cursor":
+            return 0, {"followup_message": reason}, ""
+        if rt == "opencode":
+            return 0, {"decision": "continue", "reason": reason}, ""
+        return 0, {}, ""
 
-    return {}
+    return 0, {}, ""
+
+
+def _handle_antigravity_hook(target: Path, event_name: str, stdin_text: str) -> dict[str, Any]:
+    """Backward-compatible wrapper around _dispatch_runtime_hook for Antigravity."""
+    _, out, _ = _dispatch_runtime_hook(target, "antigravity", event_name, stdin_text)
+    return out
 
 
 def cmd_hook(args: argparse.Namespace) -> int:
     target = Path(args.target or ".").resolve()
     stdin_text = sys.stdin.read() if not sys.stdin.isatty() else ""
-    result = _handle_antigravity_hook(target, args.event, stdin_text)
-    sys.stdout.write(json.dumps(result) + "\n")
-    return 0
+    runtime = getattr(args, "runtime", "antigravity") or "antigravity"
+    rc, result, err_msg = _dispatch_runtime_hook(target, runtime, args.event, stdin_text)
+    if result or rc == 0:
+        sys.stdout.write(json.dumps(result) + "\n")
+    if err_msg:
+        print(err_msg, file=sys.stderr)
+    return rc
 
 
 def cmd_emit_mcp(args: argparse.Namespace) -> int:
@@ -10732,20 +11231,13 @@ def _ui_handle_api(
 
     if method_up == "POST" and clean_path == "/api/hooks":
         agent = str(payload.get("agent", "git")).strip().lower()
-        if agent not in ("git", "claude", "antigravity", "all"):
-            return 400, {"ok": False, "error": f"Invalid hook agent {agent!r} (expected git, claude, antigravity, or all)."}
         uninstall = bool(payload.get("uninstall", False))
         script_path = kit_root / "interlinked.py"
         if not script_path.is_file():
             script_path = Path(__file__).resolve()
-        actions: list[str] = []
         try:
-            if agent in ("git", "all"):
-                actions.extend(_install_git_hooks(target, script_path, dry_run=False, uninstall=uninstall))
-            if agent in ("claude", "all"):
-                actions.extend(_install_claude_hooks(target, script_path, dry_run=False, uninstall=uninstall))
-            if agent in ("antigravity", "all"):
-                actions.extend(_install_antigravity_hooks(target, dry_run=False, uninstall=uninstall))
+            agents = _resolve_hook_agents(agent)
+            actions = _install_hooks_for_agents(target, script_path, agents, dry_run=False, uninstall=uninstall)
         except SystemExit as exc:
             return 400, {"ok": False, "error": str(exc)}
         return 200, {"ok": True, "agent": agent, "uninstall": uninstall, "actions": actions}
@@ -10939,10 +11431,17 @@ pre.brief {{
           <button type="button" id="maOff" onclick="setMultiAgent(false)">OFF</button>
         </div>
       </div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <button class="btn secondary" type="button" onclick="setHooks('antigravity', false)">Antigravity Hooks</button>
-        <button class="btn secondary" type="button" onclick="setHooks('git', false)">Git Hooks</button>
-        <button class="btn secondary" type="button" onclick="setHooks('claude', false)">Claude Hooks</button>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button class="btn" type="button" onclick="setHooks('agents', false)">Install All 8 Agent Hooks</button>
+        <button class="btn secondary" type="button" onclick="setHooks('antigravity', false)">Antigravity</button>
+        <button class="btn secondary" type="button" onclick="setHooks('claude', false)">Claude</button>
+        <button class="btn secondary" type="button" onclick="setHooks('cursor', false)">Cursor</button>
+        <button class="btn secondary" type="button" onclick="setHooks('opencode', false)">OpenCode</button>
+        <button class="btn secondary" type="button" onclick="setHooks('gemini', false)">Gemini CLI</button>
+        <button class="btn secondary" type="button" onclick="setHooks('codex', false)">Codex</button>
+        <button class="btn secondary" type="button" onclick="setHooks('copilot', false)">Copilot</button>
+        <button class="btn secondary" type="button" onclick="setHooks('windsurf', false)">Windsurf</button>
+        <button class="btn secondary" type="button" onclick="setHooks('git', false)">Git</button>
       </div>
     </section>
   </div>
@@ -11502,9 +12001,16 @@ def main(argv: list[str] | None = None) -> int:
     pp.add_argument("--json", action="store_true")
     pp.set_defaults(func=cmd_posture)
 
-    pih = sub.add_parser("install-hooks", help="Opt-in non-destructive installation of git, Claude, or Antigravity runtime hooks")
+    pih = sub.add_parser(
+        "install-hooks",
+        help="Non-destructive installation of native lifecycle hooks (antigravity, claude, cursor, opencode, gemini, codex, copilot, windsurf, git, agents, all)",
+    )
     pih.add_argument("--target", required=True)
-    pih.add_argument("--agent", choices=("git", "claude", "antigravity", "all"), default="git")
+    pih.add_argument(
+        "--agent",
+        default="git",
+        help="Target runtime(s): git, antigravity, claude, cursor, opencode, gemini, codex, copilot, windsurf, agents (all 8 CLIs), all (9 incl. git), or CSV",
+    )
     pih.add_argument("--kit-root", default=default_kit)
     pih.add_argument("--dry-run", action="store_true")
     pih.add_argument("--uninstall", action="store_true")
@@ -11549,7 +12055,8 @@ def main(argv: list[str] | None = None) -> int:
 
     paut.set_defaults(func=cmd_autonomy)
 
-    phk = sub.add_parser("hook", help="Antigravity .agents/hooks.json lifecycle dispatcher (session-start|pre-tool|post-tool|stop)")
+    phk = sub.add_parser("hook", help="Universal native lifecycle hook dispatcher for all 8 major coding agent CLIs")
+    phk.add_argument("--runtime", choices=HOOK_RUNTIMES, default="antigravity")
     phk.add_argument("--event", choices=("session-start", "pre-tool", "post-tool", "stop"), required=True)
     phk.add_argument("--target", default=".")
     phk.set_defaults(func=cmd_hook)
