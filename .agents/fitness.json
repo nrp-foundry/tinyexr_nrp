@@ -1,0 +1,71 @@
+{
+  "schemaVersion": "1.0.0",
+  "maxAgentLines": 100,
+  "importRules": [],
+  "bannedPatterns": [],
+  "maxFileLines": [
+    {
+      "name": "rust-module-line-cap",
+      "glob": "src/**/*.rs",
+      "excludeGlobs": [
+        "**/tests/**",
+        "**/*_test.rs",
+        "**/generated/**",
+        "src/chunk.rs",
+        "src/lib.rs"
+      ],
+      "maxLines": 1500
+    },
+    {
+      "name": "source-god-file-ceiling",
+      "glob": "src/**/*",
+      "excludeGlobs": [
+        "**/tests/**",
+        "**/generated/**",
+        "**/*.lock",
+        "**/*.json",
+        "**/*.snap",
+        "src/chunk.rs",
+        "src/lib.rs"
+      ],
+      "maxLines": 2000
+    },
+    {
+      "name": "day1-ratchet-src-chunk-rs",
+      "glob": "src/chunk.rs",
+      "maxLines": 1600
+    },
+    {
+      "name": "day1-ratchet-src-lib-rs",
+      "glob": "src/lib.rs",
+      "maxLines": 2400
+    }
+  ],
+  "_examples": {
+    "importRules": [
+      {
+        "name": "core-no-ui-or-db-imports",
+        "fromGlob": "src/core/**",
+        "forbidImportPattern": "from\\s+.*(ui|db)|use\\s+crate::(ui|db)"
+      }
+    ],
+    "bannedPatterns": [
+      {
+        "name": "no-unwrap-in-prod-rust",
+        "glob": "src/**/*.rs",
+        "excludeGlobs": [
+          "**/tests/**",
+          "**/*_test.rs"
+        ],
+        "pattern": "\\.unwrap\\("
+      }
+    ],
+    "maxFileLines": [
+      {
+        "name": "cap-python-module-size",
+        "glob": "src/**/*.py",
+        "maxLines": 800
+      }
+    ]
+  }
+}

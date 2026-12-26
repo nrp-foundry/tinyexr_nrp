@@ -1,0 +1,51 @@
+---
+name: agent-orchestration
+description: Use on Tier 2/3 multi-file or parallel worktree tasks to run Conductor sharding, disjoint-lease Workers, and Two-Stage Verifiers.
+---
+
+# Scale-Invariant Agentic Orchestration
+
+Apply the simplest deterministic workflow that fits the task—keep Tier 1 localized edits single-agent with zero spawn overhead, and default Tier 2 and Tier 3 tasks to structured multi-agent orchestration whenever the host supports subagents.
+
+## Ground Rule: Workflows Before Autonomy
+
+- Prefer **predefined, verifiable workflows** (fixed stage gates + mechanical file leases + deterministic checks) over open-ended autonomy.
+- **Default-On for Tier 2/3 (`multiAgentDefault: true`):** Fan out across isolated subagents when available; degrade seamlessly to phase-isolated sequential passes on single-agent CLI runtimes.
+
+## Canonical Tier 2/3 Pipeline: Conductor → Disjoint Workers → Two-Stage Gatekeeper
+
+Runs identically across **N parallel subagents / git worktrees** OR **1 phase-isolated sequential agent**:
+
+1. **Phase 1 — Conductor & Wave 0 Contracts:**
+   - Run `python .agents/interlinked.py orchestrate plan --target . --goal "<goal>" --files <csv> --write-tasks` to partition work into non-overlapping worker glob leases (respecting `impact` + temporal `cochange` coupling so coupled files stay in the same shard).
+   - Lock narrow public types/traits/schemas and Given/When/Then acceptance criteria (`spec-feature`), author red-gate spec/attack tests where applicable, and commit/land **Wave 0 shared contracts first** before fanning out so workers never fight over shared interfaces or lockfiles.
+2. **Phase 2 — Wave 1 Parallel Disjoint Workers:**
+   - Spawn isolated fresh-context subagents (or `.claude/agents/interlinked-worker.md`) using the generated `<25`-line Worker Briefs.
+   - Each worker edits **strictly inside its leased globs** (enforced via `tasks claim --files`), iterates `Single → Affected` checks under backpressure via `python .agents/interlinked.py run --target . -- <cmd>`, and closes its shard with `python .agents/interlinked.py tasks done --id <id> --evidence "<commands & pass summary>"`.
+   - **Parallel Build-Lock Isolation:** In compiled workspaces (Cargo, CMake, Gradle, Bazel), assign each worker a private build directory (e.g., `CARGO_TARGET_DIR=build/wN-target`) OR enforce a **Single-Writer Build Lock** (workers run format/static hygiene while the Conductor runs unified compile/test verification).
+   - **Conflict-Free Parallel Recording:** Log per-shard notes or decisions via `python .agents/interlinked.py fragment new --title "..."` instead of shared append-only markdown files.
+3. **Phase 3 — Deterministic Fan-In Gate:**
+   - Run `python .agents/interlinked.py orchestrate verify --target .` to mechanically enforce zero lease escapes, all worker tasks completed with evidence, `verify --changed`, `guard`, `cochange`, and `pr-check`.
+4. **Phase 4 — Wave 2 Fresh-Context Two-Stage Verifier (Hard Cap `<= 2` Cycles):**
+   - Spawn an independent read-only Verifier subagent (or `.claude/agents/interlinked-verifier.md`, given *only* `git diff`, `AGENTS.md`, the contract/spec, and gate output—zero builder confirmation bias):
+     - **Stage 1 — Binary Spec Compliance (`PASS` / `FAIL` per requirement):** Audit every requirement, edge case, and invariant against the spec. Stop immediately on any gap before Stage 2.
+     - **Stage 2 — Engineering, Security & Test Oracle Quality:** Audit modularity, security boundaries, non-tautological test assertions, stray debug artifacts, and LOC/complexity discipline.
+   - Route any defect back to the **owning worker shard** (escalate to the user if unresolved after 2 cycles). Sign off only when both stages pass, then run full suite + `sync-docs` + `compound-and-prune` before opening a Draft PR.
+
+## Fresh-Context Iterative Loop (Beads + Ralph Pattern)
+
+For multi-task or long-horizon work, prevent context rot by executing one atomic DAG node per clean context window—scale-invariant across **1 looping agent** or **N parallel worktree agents**:
+
+1. **Query Unblocked Work:** Run `python .agents/interlinked.py tasks ready --target .` to list tasks in `.agents/tasks.json` whose dependencies are satisfied.
+2. **Claim 1 Atomic Task & File Lease in a Fresh Session:** Run `python .agents/interlinked.py tasks claim --id <id> --owner <agent> --files "<globs>"` to enforce mechanical disjoint file leases across parallel agents, then start a clean session (or isolated worktree) scoped strictly to that task's owned files and acceptance criteria.
+3. **Implement & Verify Under Backpressure:** Implement the slice and run deterministic checks via `python .agents/interlinked.py run --target . -- <cmd>` (Silent Pass / Loud Fail + stuck-loop guard).
+4. **Atomic Commit & Record Evidence:** Land one focused commit, then close the node with `python .agents/interlinked.py tasks done --id <id> --evidence "<commands & observed pass summary>"`.
+5. **Repeat:** Discard the spent context window and loop from Step 1 until no ready tasks remain.
+
+## Frontier Patterns (Use on High-Assurance & Critical Subsystems)
+
+- **Clean-Room Blind Test vs. Implementation:** One pass/agent authors the spec + adversarial attack tests *without seeing the implementation*; a separate pass/agent implements strictly from the spec *without reading internal test assertions* (receiving only pass/fail output). Eliminates tautological AI test fraud.
+- **Clean-Room Chinese-Wall Specifier / Builder Split:** When reimplementing behavior from an external or proprietary system, enforce strict two-agent separation—**Specifier Agent** observes black-box behavior and writes a pure behavioral specification (copying zero code, assets, or wording); **Builder Agent** implements strictly from that spec without ever operating or reading the reference product or copyleft (`GPL`/`LGPL`/`AGPL`) code.
+- **Differential Reference Oracle:** Implement critical math, crypto, codecs, or consensus twice—(a) a tiny, obviously-correct reference model and (b) the optimized production implementation—then fuzz 100k+ inputs proving **bit-exact equivalence**.
+- **Mutation-Guided Convergence (`mutation-tdd`):** Feed *only* surviving mutants (`cargo-mutants`/`Stryker`/`mutmut`) to an isolated test-hardening pass (forbidding production edits) until `0` real survivors remain.
+- **Seeded DST / Chaos Loop:** Drive networking, concurrency, or storage under a seeded deterministic simulator; pass any failing seed + minimal event trace directly to the fixing pass for 1-shot deterministic reproduction.

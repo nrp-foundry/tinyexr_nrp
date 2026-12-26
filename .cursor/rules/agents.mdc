@@ -1,0 +1,8 @@
+---
+description: Route Cursor to the repository's canonical AGENTS.md and .agents/ configuration.
+alwaysApply: true
+---
+
+Read and follow `AGENTS.md` at the repository root as the single source of truth for project commands, guardrails, and conventions.
+
+Load task-relevant rules from `.agents/rules/` and on-demand workflows from `.agents/skills/*/SKILL.md` as directed by `AGENTS.md`. Do not duplicate project rules in this file.
