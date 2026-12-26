@@ -1,7 +1,7 @@
 {
   "schemaVersion": "1.0.0",
-  "interlinkedVersion": "19.0.0",
-  "interlinkedCommit": "feabd395621ffbc960e2df54cc89b4379399e8e4",
+  "interlinkedVersion": "19.1.0",
+  "interlinkedCommit": "4167eb0c4c1909d77b2f01bc268453e702c2cd70",
   "upstreamRepo": "https://github.com/SamKeightley/interlinked",
   "upstreamManifestUrl": "https://raw.githubusercontent.com/SamKeightley/interlinked/main/manifest.json",
   "posture": "standard",
@@ -46,7 +46,7 @@
     },
     ".agents/interlinked.py": {
       "source": "interlinked.py",
-      "sha256": "ce1f789781da2835c4166d5b262fbff4c847fe0382b2c4bc2dafa85988a2732b"
+      "sha256": "09d60b6603536ffd9e19e667d4bbace27af8e8ceecae6b24de6868268aa1444c"
     },
     ".agents/rules/agent-legibility.md": {
       "source": "templates/core/.agents/rules/agent-legibility.md",
