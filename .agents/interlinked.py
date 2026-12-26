@@ -928,8 +928,9 @@ def _build_agent_role_shims(shims: list[str]) -> list[tuple[str, str, str]]:
                 "---\n\n"
                 "Edit strictly inside your assigned file-lease globs; never touch `AGENTS.md`, `.agents/`, or sibling shards.\n"
                 "Follow `AGENTS.md`, `.agents/INDEX.md`, and `.agents/skills/agent-orchestration/SKILL.md`.\n"
+                "Execute leased steps continuously without pausing between subtasks; log `[ASSUMPTION]` for reversible ambiguities and keep going.\n"
                 "Run targeted tests via `python .agents/interlinked.py run --target . -- <test_cmd>`.\n"
-                "Record task completion evidence and report modified files plus observed test results.\n"
+                "Record task completion evidence and report modified files, `[ASSUMPTION]` defaults, and observed test results.\n"
             ),
         ),
         (
@@ -1206,6 +1207,16 @@ def _apply_from_config(
                 rendered = re.sub(rf"\[[^\]]+\]\(\./{esc}\)\s*·\s*", "", rendered)
         if rel == INDEX_REL:
             rendered = _merge_index(rendered, index_entries)
+            if "docs/decisions/TOMBSTONES.md" in skipped_set:
+                rendered = rendered.replace(
+                    "[`docs/decisions/TOMBSTONES.md`](../docs/decisions/TOMBSTONES.md)",
+                    "`docs/decisions/TOMBSTONES.md`",
+                )
+            if ".agents/fitness.json" in skipped_set:
+                rendered = rendered.replace(
+                    "[`.agents/fitness.json`](./fitness.json)",
+                    "`.agents/fitness.json`",
+                )
         if rel in blocks_by_target:
             rendered = _apply_overlay_blocks(rel, rendered)
         _write_text(dest, rendered, newline, dry_run)
@@ -8394,12 +8405,12 @@ def _evaluate_orchestrate_plan(
             f"{w0_note}\n"
             "## Execution Steps\n"
             "1. Read `AGENTS.md` and `.agents/INDEX.md`; edit strictly inside your Exclusive File Lease.\n"
-            "2. Implement your shard's slice against frozen contracts without weakening tests.\n"
+            "2. Execute all leased subtasks continuously without pausing to ask between steps; for reversible ambiguities, isolate a recommended `[ASSUMPTION]` default and keep going.\n"
             f"3. Run targeted verification: `python .agents/interlinked.py run --target . -- {test_cmd}`\n"
             f"4. Verify lease hygiene: `python .agents/interlinked.py guard --target . --staged --owner {wid}`\n"
             f'5. Record completion: `python .agents/interlinked.py tasks --target . done --id {tid} --evidence "<cmd + pass>"`\n\n'
             "## Return Summary\n"
-            "Report modified files, exact test command executed, observed pass/fail output, and any residual risks."
+            "Report modified files, exact test command executed, observed pass/fail output, any `[ASSUMPTION]` defaults open to user override, and residual risks."
         )
         worker_briefs.append(
             {

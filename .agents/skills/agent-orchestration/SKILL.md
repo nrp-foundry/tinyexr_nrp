@@ -11,6 +11,7 @@ Apply the simplest deterministic workflow that fits the task—keep Tier 1 local
 
 - Prefer **predefined, verifiable workflows** (fixed stage gates + mechanical file leases + deterministic checks) over open-ended autonomy.
 - **Default-On for Tier 2/3 (`multiAgentDefault: true`):** Fan out across isolated subagents when available; degrade seamlessly to phase-isolated sequential passes on single-agent CLI runtimes.
+- **Approve Once, Execute Continuously (Non-Blocking Clarification):** Once a plan or task DAG is defined/approved, drive **Wave 0 → Wave 1 Workers → Fan-In Gate → Wave 2 Two-Stage Verifier → Final Verification** end-to-end without pausing between phases, waves, or DAG nodes to ask permission. If a shard hits a reversible ambiguity, never stall the pipeline: run unblocked shards immediately, proceed with an isolated `[ASSUMPTION]` recommended default, and surface optional override choices non-blockingly in the summary. Pause a shard *only* for hard blockers (unplanned irreversible/destructive scope, missing secret/access, 2-hypothesis stop, or >2 failed Verifier cycles) while finishing all unblocked shards.
 
 ## Canonical Tier 2/3 Pipeline: Conductor → Disjoint Workers → Two-Stage Gatekeeper
 

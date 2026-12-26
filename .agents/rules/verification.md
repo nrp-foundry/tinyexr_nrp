@@ -23,4 +23,6 @@ description: Evidence-based verification, single/affected/full test progression,
 | "I'll add tests / verify after finishing" | Unverified code compounds bugs across steps; verify incrementally (`Single → Affected → Full`) as you go. |
 | "The linter warning is harmless—let me suppress it" | Blanket ignores hide real defects; fix the root cause or document a narrow, justified rule exception. |
 | "One more quick try after 2 failed hypotheses" | Speculative thrashing burns context and corrupts diffs—stop at 2 and switch to `systematic-debug`. |
+| "Let me pause after Step 2 and ask if I should continue the approved plan" | Unnecessary mid-plan polling wastes user turns; execute approved plans continuously to completion unless hit by a hard blocker. |
+| "Let me stall the entire plan waiting for a minor clarification" | Never stall progress on reversible choices—run unblocked work immediately, proceed with a clean isolated `[ASSUMPTION]` default, and give the user the option to override non-blockingly. |
 | "Looks good / should work now" | Confidence is not evidence; require fresh terminal output with observed runner summary lines. |

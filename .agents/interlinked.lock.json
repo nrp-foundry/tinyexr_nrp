@@ -1,7 +1,7 @@
 {
   "schemaVersion": "1.0.0",
-  "interlinkedVersion": "16.0.1",
-  "interlinkedCommit": "f4466aa6058e0b33e630253e34c5ddbcf3b2e7b9",
+  "interlinkedVersion": "16.1.0",
+  "interlinkedCommit": "4e8fef51ce150060da0f225d1085ad4f72e5ba22",
   "upstreamRepo": "https://github.com/SamKeightley/interlinked",
   "upstreamManifestUrl": "https://raw.githubusercontent.com/SamKeightley/interlinked/main/manifest.json",
   "posture": "standard",
@@ -38,7 +38,7 @@
     },
     ".agents/interlinked.py": {
       "source": "interlinked.py",
-      "sha256": "bbc040d4309fbfa9731f96c7ac43d3dfe4292a055f0bf353b12a6501a9f0d280"
+      "sha256": "e67c2f822cc0162e2aee5f22768d218e1da416c6cb147632840e879c5e400184"
     },
     ".agents/rules/agent-legibility.md": {
       "source": "templates/core/.agents/rules/agent-legibility.md",
@@ -94,11 +94,11 @@
     },
     ".agents/rules/verification.md": {
       "source": "templates/core/.agents/rules/verification.md",
-      "sha256": "257b5b8bc764fcbfc2c5f548ff7de2d37b5b07ca83cef43820e3e09082085eb3"
+      "sha256": "2a51676e0594ee83691eb90d7b7ba4aab0b2d1a20e0fdb8057c1cbd22833c7dc"
     },
     ".agents/skills/agent-orchestration/SKILL.md": {
       "source": "templates/core/.agents/skills/agent-orchestration/SKILL.md",
-      "sha256": "141f16cb1441decc0f44191455b60728a5124f1cde0683ac9ad3328629f66616"
+      "sha256": "49d0aa84e9c55c822eacfa03bf96a8448311d30df7c8fe8f90936cc5fe35f5e6"
     },
     ".agents/skills/architecture-review/SKILL.md": {
       "source": "templates/domains/architecture-health/skills/architecture-review/SKILL.md",
@@ -146,7 +146,7 @@
     },
     ".agents/skills/plan-and-verify/SKILL.md": {
       "source": "templates/core/.agents/skills/plan-and-verify/SKILL.md",
-      "sha256": "e6e18ac1afec8510014dab82899ddceaa46e921d1d215eea8591bafb8a84d1d6"
+      "sha256": "829c17c52ae6f42766af36e398e1d02f01b87ac8d00432ff01f47860f57abfc7"
     },
     ".agents/skills/realtime-budget-audit/SKILL.md": {
       "source": "templates/domains/systems-and-hardware/skills/realtime-budget-audit/SKILL.md",
@@ -166,7 +166,7 @@
     },
     ".agents/skills/spec-feature/SKILL.md": {
       "source": "templates/core/.agents/skills/spec-feature/SKILL.md",
-      "sha256": "17e1f233ae77ce21f12a9c1570267df54efe090ff36f5a34960040c6160574d5"
+      "sha256": "99ea4e05fee96c8c973aeb5d19a0c8358b2dcf8e9add70f44f80dc4f76a73834"
     },
     ".agents/skills/sync-docs/SKILL.md": {
       "source": "templates/core/.agents/skills/sync-docs/SKILL.md",
