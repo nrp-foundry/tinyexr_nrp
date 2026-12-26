@@ -30,7 +30,7 @@ import webbrowser
 from pathlib import Path
 from typing import Any, BinaryIO, Iterable, TextIO
 
-CLI_FALLBACK_VERSION = "18.0.0"
+CLI_FALLBACK_VERSION = "18.0.1"
 SUBCOMMAND_ALIASES: dict[str, str] = {
     "status": "doctor",
     "health": "doctor",

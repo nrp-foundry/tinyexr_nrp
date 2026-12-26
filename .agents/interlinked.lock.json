@@ -1,7 +1,7 @@
 {
   "schemaVersion": "1.0.0",
-  "interlinkedVersion": "18.0.0",
-  "interlinkedCommit": "674f0fed8cc8cd258b0d85e7d261ef29b6ac49c1",
+  "interlinkedVersion": "18.0.1",
+  "interlinkedCommit": "8f7f0adc1924a38f8988a890c98551ea60dddf1b",
   "upstreamRepo": "https://github.com/SamKeightley/interlinked",
   "upstreamManifestUrl": "https://raw.githubusercontent.com/SamKeightley/interlinked/main/manifest.json",
   "posture": "standard",
@@ -46,7 +46,7 @@
     },
     ".agents/interlinked.py": {
       "source": "interlinked.py",
-      "sha256": "32abfc4d354dbd07098467b248fef6828c5a51c15f2468cfe1d5e18e8e79e677"
+      "sha256": "de4875f73ae30dd56997d03eeb8e22a465c55b993c3dac89b13431ff43a99622"
     },
     ".agents/rules/agent-legibility.md": {
       "source": "templates/core/.agents/rules/agent-legibility.md",
@@ -62,7 +62,7 @@
     },
     ".agents/rules/engineering.md": {
       "source": "templates/core/.agents/rules/engineering.md",
-      "sha256": "522e9916b3f3dff8bfbe52ce6f346b2c01974cb1cc1ca129aa5725450077beda"
+      "sha256": "c9c65af0477d28b2cf670d367a0345265008791eed3fa8f4623b22dae70347f7"
     },
     ".agents/rules/git-workflow.md": {
       "source": "templates/core/.agents/rules/git-workflow.md",
@@ -106,7 +106,7 @@
     },
     ".agents/skills/agent-orchestration/SKILL.md": {
       "source": "templates/core/.agents/skills/agent-orchestration/SKILL.md",
-      "sha256": "49d0aa84e9c55c822eacfa03bf96a8448311d30df7c8fe8f90936cc5fe35f5e6"
+      "sha256": "fab0377d707f7b5ce4ff9d2e199dfe4c75cd19bd3f7c9b2b88392cf30a5dd1db"
     },
     ".agents/skills/architecture-review/SKILL.md": {
       "source": "templates/domains/architecture-health/skills/architecture-review/SKILL.md",
