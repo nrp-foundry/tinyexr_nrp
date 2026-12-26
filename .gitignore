@@ -2,3 +2,4 @@
 # (A library: the crates that use it lock their own versions.)
 /Cargo.lock
 .agents/handoff.md
+.agents/.receipt.json

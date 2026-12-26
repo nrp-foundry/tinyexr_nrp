@@ -1,7 +1,7 @@
 {
   "schemaVersion": "1.0.0",
-  "interlinkedVersion": "16.1.0",
-  "interlinkedCommit": "4e8fef51ce150060da0f225d1085ad4f72e5ba22",
+  "interlinkedVersion": "17.0.0",
+  "interlinkedCommit": "54de40a2173afcb74fb4370275556a25f31ff521",
   "upstreamRepo": "https://github.com/SamKeightley/interlinked",
   "upstreamManifestUrl": "https://raw.githubusercontent.com/SamKeightley/interlinked/main/manifest.json",
   "posture": "standard",
@@ -32,13 +32,21 @@
   "stealth": false,
   "skipPaths": [],
   "managedFiles": {
+    ".agents/autonomy.json": {
+      "source": "templates/core/.agents/autonomy.json",
+      "sha256": "332219f1c507319c6251513f2c250b1dd6e1e5461d31abd5fa0a48133dcf14d7"
+    },
     ".agents/fitness.json": {
       "source": "templates/core/.agents/fitness.json",
       "sha256": "6ffcdecd38f490ca5e2350fd0a824d3b802452416edce9de892100dab3ad26e3"
     },
+    ".agents/hooks.json": {
+      "source": "templates/core/.agents/hooks.json",
+      "sha256": "8150a043bcdaea3d6798fcf23c79ca580130df26bd069c5c554ae5b6768651f4"
+    },
     ".agents/interlinked.py": {
       "source": "interlinked.py",
-      "sha256": "e67c2f822cc0162e2aee5f22768d218e1da416c6cb147632840e879c5e400184"
+      "sha256": "f55083f4ac4dcbd1c23858315b34aaeea91bf16e134f73432e5e98f8f5c94a32"
     },
     ".agents/rules/agent-legibility.md": {
       "source": "templates/core/.agents/rules/agent-legibility.md",
@@ -94,7 +102,7 @@
     },
     ".agents/rules/verification.md": {
       "source": "templates/core/.agents/rules/verification.md",
-      "sha256": "2a51676e0594ee83691eb90d7b7ba4aab0b2d1a20e0fdb8057c1cbd22833c7dc"
+      "sha256": "5bbbe9750f3982f5b4cdf6339269654bbd6e099bf8609534e3d7dd34de685a63"
     },
     ".agents/skills/agent-orchestration/SKILL.md": {
       "source": "templates/core/.agents/skills/agent-orchestration/SKILL.md",

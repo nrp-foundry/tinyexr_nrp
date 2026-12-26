@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""interlinked CLI: deterministic init, apply, inspect, orchestrate, ui, TUI wizard, check, check-update, verify, budget, guard, pr-check, fragment, posture, install-hooks, cochange, impact, validate-pack, run, scan-skills, map, tasks, doctor, emit-ci, upgrade, and 16-tool read-only MCP server."""
+"""interlinked CLI: deterministic init, apply, inspect, orchestrate, autonomy, hook, receipt, emit-mcp, ui, TUI wizard, check, check-update, verify, budget, guard, pr-check, fragment, posture, install-hooks, cochange, impact, validate-pack, run, scan-skills, map, tasks, doctor, emit-ci, upgrade, and 18-tool read-only MCP server."""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ import webbrowser
 from pathlib import Path
 from typing import Any, BinaryIO, Iterable, TextIO
 
-CLI_FALLBACK_VERSION = "16.0.0"
+CLI_FALLBACK_VERSION = "17.0.0"
 SUBCOMMAND_ALIASES: dict[str, str] = {
     "status": "doctor",
     "health": "doctor",
@@ -43,6 +43,10 @@ SUBCOMMAND_ALIASES: dict[str, str] = {
     "dashboard": "ui",
     "team": "orchestrate",
     "swarm": "orchestrate",
+    "permissions": "autonomy",
+    "perms": "autonomy",
+    "proof": "receipt",
+    "telemetry": "receipt",
 }
 COMMAND_SHIM_SPECS: tuple[tuple[str, str, str, str], ...] = (
     (
@@ -94,6 +98,10 @@ DEFAULT_UPSTREAM_MANIFEST_URL = "https://raw.githubusercontent.com/SamKeightley/
 LOCK_REL = ".agents/interlinked.lock.json"
 INDEX_REL = ".agents/INDEX.md"
 FITNESS_REL = ".agents/fitness.json"
+AUTONOMY_REL = ".agents/autonomy.json"
+HOOKS_REL = ".agents/hooks.json"
+RECEIPT_REL = ".agents/.receipt.json"
+MCP_REL = ".mcp.json"
 TASKS_REL = ".agents/tasks.json"
 EMBED_CLI_REL = ".agents/interlinked.py"
 LEDGER_REL = "docs/assurance-ledger.md"
@@ -103,6 +111,18 @@ STEALTH_END = "# <<< interlinked stealth <<<"
 HOOK_START = "# >>> interlinked hook >>>"
 HOOK_END = "# <<< interlinked hook <<<"
 VALID_POSTURES = ("standard", "raised", "locked")
+AUTONOMY_PROFILES: dict[int, str] = {
+    0: "supervised",
+    1: "readonly-verify",
+    2: "standard",
+    3: "branch-autonomous",
+    4: "full-autonomous",
+}
+AUTONOMY_NAME_TO_LEVEL: dict[str, int] = {
+    **{name: lvl for lvl, name in AUTONOMY_PROFILES.items()},
+    **{str(lvl): lvl for lvl in AUTONOMY_PROFILES},
+}
+RECEIPT_HISTORY_CAP = 100
 PROTECTED_FILES = {"AGENTS.md", "docs/architecture.md", "docs/assurance-ledger.md"}
 THIN_ROOT_SHIMS = (
     "CLAUDE.md",
@@ -2553,6 +2573,31 @@ def _mcp_tools_spec() -> list[dict[str, Any]]:
             },
             "annotations": ro_hints,
         },
+        {
+            "name": "autonomy_policy",
+            "description": "Inspect the repository's per-repo autonomy level (0-4), effective command-family allowlist/denylist, and optionally dry-run evaluate a shell command string.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "target": {"type": "string", "description": "Target repository directory (defaults to server --target)."},
+                    "command": {"type": "string", "description": "Optional shell command line to dry-run evaluate against the repo's autonomy policy."},
+                },
+                "additionalProperties": False,
+            },
+            "annotations": ro_hints,
+        },
+        {
+            "name": "session_receipt",
+            "description": "Read tamper-evident interlinked Proof-of-Use telemetry (.agents/.receipt.json), installed hook layers, autonomy level, and compact verification footer.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "target": {"type": "string", "description": "Target repository directory (defaults to server --target)."},
+                },
+                "additionalProperties": False,
+            },
+            "annotations": ro_hints,
+        },
     ]
 
 
@@ -2765,6 +2810,22 @@ def _mcp_call_tool(
             workers=int(arguments.get("workers", 3)),
             write_tasks=False,
         )
+        _record_receipt(tgt, "mcp:plan_orchestration", ok=bool(payload.get("ok")), detail=goal[:60], source="mcp")
+        return ok_result(json.dumps(payload, indent=2))
+
+    if name == "autonomy_policy":
+        tgt = Path(arguments["target"]).resolve() if arguments.get("target") else default_target
+        cmd_str = str(arguments.get("command", "") or "").strip()
+        if cmd_str:
+            payload = _evaluate_autonomy_command(tgt, cmd_str)
+        else:
+            payload = _evaluate_autonomy_show(tgt)
+        _record_receipt(tgt, "mcp:autonomy_policy", ok=True, detail=cmd_str[:60], source="mcp")
+        return ok_result(json.dumps(payload, indent=2))
+
+    if name == "session_receipt":
+        tgt = Path(arguments["target"]).resolve() if arguments.get("target") else default_target
+        payload = _evaluate_receipt(tgt)
         return ok_result(json.dumps(payload, indent=2))
 
     return err_result(f"Unknown tool: {name}")
@@ -3041,6 +3102,8 @@ def cmd_upgrade(args: argparse.Namespace) -> int:
         stealth_entries = _collect_stealth_entries(target, active)
         if _update_stealth_exclude(target, stealth_entries, newline, dry_run):
             print(f"{'WOULD UPDATE' if dry_run else 'UPDATE'}: .git/info/exclude")
+    elif _merge_gitignore(target, manifest.get("gitignoreRecommended", []), newline, dry_run):
+        print(f"{'WOULD UPDATE' if dry_run else 'UPDATE'}: .gitignore")
 
     lock.update(
         {
@@ -3517,6 +3580,8 @@ def _is_blocked_staged_path(rel_posix: str, stealth_entries: list[str]) -> str |
         return f"private key material '{rel}'"
     if rel == ".agents/handoff.md":
         return "ephemeral handoff '.agents/handoff.md' must remain gitignored"
+    if rel == RECEIPT_REL:
+        return "ephemeral session receipt '.agents/.receipt.json' must remain gitignored"
     for entry in stealth_entries:
         e = _posix(entry)
         if e.endswith("/"):
@@ -4200,19 +4265,1101 @@ def _install_claude_hooks(target: Path, script_path: Path, dry_run: bool, uninst
     return [f"{'WOULD ' + verb if dry_run else verb}: {_posix(settings_path.relative_to(target))}"]
 
 
+def _build_antigravity_hooks_entry() -> dict[str, Any]:
+    return {
+        "enabled": True,
+        "SessionStart": [
+            {
+                "type": "command",
+                "command": "python interlinked.py hook --event session-start --target ..",
+                "timeout": 10,
+            }
+        ],
+        "PreToolUse": [
+            {
+                "matcher": "run_command|edit_file|write_file|replace_file_content|multi_replace_file_content",
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": "python interlinked.py hook --event pre-tool --target ..",
+                        "timeout": 10,
+                    }
+                ],
+            }
+        ],
+        "PostToolUse": [
+            {
+                "matcher": "run_command",
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": "python interlinked.py hook --event post-tool --target ..",
+                        "timeout": 10,
+                    }
+                ],
+            }
+        ],
+        "Stop": [
+            {
+                "type": "command",
+                "command": "python interlinked.py hook --event stop --target ..",
+                "timeout": 15,
+            }
+        ],
+    }
+
+
+def _install_antigravity_hooks(target: Path, dry_run: bool, uninstall: bool) -> list[str]:
+    hooks_path = target / HOOKS_REL
+    data: dict[str, Any] = {}
+    if hooks_path.is_file():
+        try:
+            loaded = json.loads(hooks_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                data = loaded
+        except (OSError, json.JSONDecodeError) as exc:
+            raise SystemExit(f"Error: invalid JSON in {hooks_path}: {exc}")
+
+    if uninstall:
+        if "interlinked" not in data:
+            return []
+        data.pop("interlinked", None)
+        if not data:
+            if not dry_run and hooks_path.is_file():
+                hooks_path.unlink()
+            return [f"{'WOULD REMOVE' if dry_run else 'REMOVE'}: {HOOKS_REL}"]
+        _write_text(hooks_path, json.dumps(data, indent=2) + "\n", _detect_newline(target), dry_run)
+        return [f"{'WOULD UPDATE' if dry_run else 'UPDATE'}: {HOOKS_REL}"]
+
+    data["interlinked"] = _build_antigravity_hooks_entry()
+    _write_text(hooks_path, json.dumps(data, indent=2) + "\n", _detect_newline(target), dry_run)
+    return [f"{'WOULD INSTALL' if dry_run else 'INSTALL'}: {HOOKS_REL}"]
+
+
 def cmd_install_hooks(args: argparse.Namespace) -> int:
     target = Path(args.target).resolve()
     script_path = Path(args.kit_root).resolve() / "interlinked.py"
     if not script_path.is_file():
         script_path = Path(__file__).resolve()
-    agents = ["git", "claude"] if args.agent == "all" else [args.agent]
+    agents = ["git", "claude", "antigravity"] if args.agent == "all" else [args.agent]
     actions: list[str] = []
     if "git" in agents:
         actions.extend(_install_git_hooks(target, script_path, args.dry_run, args.uninstall))
     if "claude" in agents:
         actions.extend(_install_claude_hooks(target, script_path, args.dry_run, args.uninstall))
+    if "antigravity" in agents:
+        actions.extend(_install_antigravity_hooks(target, args.dry_run, args.uninstall))
     for act in actions:
         print(act)
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# Per-Repo Autonomy Policy, Command-Family Registry, Receipts & Antigravity Hooks (v17.0.0)
+# ---------------------------------------------------------------------------
+
+AUTONOMY_L0_FAMILIES: tuple[str, ...] = (
+    "git status",
+    "git diff",
+    "git log",
+    "git show",
+    "git rev-parse",
+    "git rev-list",
+    "git merge-base",
+    "git remote",
+    "ls",
+    "dir",
+    "cat",
+    "head",
+    "tail",
+    "rg",
+    "grep",
+    "find",
+    "pwd",
+    "which",
+    "where",
+    "echo",
+    "python .agents/interlinked.py",
+)
+AUTONOMY_L1_FAMILIES: tuple[str, ...] = AUTONOMY_L0_FAMILIES + (
+    "cargo test",
+    "cargo check",
+    "cargo clippy",
+    "cargo fmt",
+    "cargo doc",
+    "cargo build",
+    "cargo fetch",
+    "cargo metadata",
+    "pytest",
+    "python -m unittest",
+    "python -m pytest",
+    "ruff",
+    "ruff check",
+    "mypy",
+    "pyright",
+    "npm test",
+    "npm run",
+    "pnpm test",
+    "pnpm run",
+    "yarn test",
+    "bun test",
+    "tsc",
+    "eslint",
+    "prettier",
+    "go test",
+    "go vet",
+    "go build",
+    "zig build",
+    "zig test",
+    "cmake",
+    "ctest",
+    "make",
+    "just",
+    "dotnet test",
+    "dotnet build",
+    "swift test",
+    "flutter test",
+    "mix test",
+    "dekker0 check",
+    "dekker0 prove",
+    "dekker0 fmt",
+    "dekker0 build",
+)
+AUTONOMY_L2_FAMILIES: tuple[str, ...] = AUTONOMY_L1_FAMILIES + (
+    "git fetch",
+    "git pull",
+    "git add",
+    "git commit",
+    "git checkout",
+    "git switch",
+    "git branch",
+    "git stash",
+    "git worktree",
+    "git restore",
+    "gh pr list",
+    "gh pr view",
+    "gh pr status",
+    "gh pr checks",
+    "gh issue list",
+    "gh issue view",
+    "gh run list",
+    "gh run view",
+    "gh repo view",
+)
+AUTONOMY_L3_FAMILIES: tuple[str, ...] = AUTONOMY_L2_FAMILIES + (
+    "git merge",
+    "git rebase",
+    "git cherry-pick",
+    "git tag",
+    "git push",
+    "gh pr create",
+    "gh pr edit",
+    "gh pr comment",
+    "gh pr checkout",
+    "gh issue create",
+)
+AUTONOMY_LEVEL_FAMILIES: dict[int, tuple[str, ...]] = {
+    0: AUTONOMY_L0_FAMILIES,
+    1: AUTONOMY_L1_FAMILIES,
+    2: AUTONOMY_L2_FAMILIES,
+    3: AUTONOMY_L3_FAMILIES,
+    4: AUTONOMY_L3_FAMILIES,
+}
+_EXE_ALIASES: dict[str, str] = {
+    "git.exe": "git",
+    "cargo.exe": "cargo",
+    "gh.exe": "gh",
+    "python3": "python",
+    "python.exe": "python",
+    "python3.exe": "python",
+    "py": "python",
+    "py.exe": "python",
+    "npm.cmd": "npm",
+    "pnpm.cmd": "pnpm",
+    "yarn.cmd": "yarn",
+    "go.exe": "go",
+    "pytest.exe": "pytest",
+    "ruff.exe": "ruff",
+    "dekker0.exe": "dekker0",
+}
+_MULTI_WORD_BINS = {
+    "git",
+    "cargo",
+    "npm",
+    "pnpm",
+    "yarn",
+    "bun",
+    "go",
+    "zig",
+    "dotnet",
+    "mix",
+    "flutter",
+    "dart",
+    "swift",
+    "uv",
+    "poetry",
+    "ruff",
+    "dekker0",
+}
+_GIT_FLAGS_WITH_ARG = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"}
+_CARGO_FLAGS_WITH_ARG = {"--manifest-path", "--color", "--config", "-Z"}
+
+
+@functools.lru_cache(maxsize=1)
+def _autonomy_hard_deny_patterns() -> tuple[tuple[str, re.Pattern[str]], ...]:
+    return (
+        ("no-verify", re.compile(r"(?i)\bgit\b.*\s(?:--no-verify\b|-n\b(?=.*\bcommit\b))")),
+        ("force-push-main", re.compile(r"(?i)\bgit\b.*\bpush\b.*(?:--force(?:-with-lease)?|-f)\b.*\b(?:main|master)\b")),
+        ("hard-reset", re.compile(r"(?i)\bgit\b.*\breset\b.*--hard\b")),
+        ("destructive-rm-root", re.compile(r"(?i)\brm\s+-[a-z]*r[a-z]*f[a-z]*\s+(?:/(?:\s|$)|~(?:\s|$)|\*(?:\s|$))")),
+        ("destructive-sql", re.compile(r"(?i)\b(?:drop\s+(?:table|database|schema)|truncate\s+table)\b")),
+    )
+
+
+def _split_shell_segments(cmd_line: str) -> tuple[list[str], bool]:
+    """Split a shell command string on &&, ||, ;, |, newline while respecting quotes.
+
+    Returns (segments, has_shell_smuggling) where smuggling flags $(), backticks,
+    process substitution, or eval/subshell wrappers.
+    """
+    smuggling = False
+    in_sq = False
+    in_dq = False
+    i = 0
+    n = len(cmd_line)
+    buf: list[str] = []
+    segs: list[str] = []
+    while i < n:
+        ch = cmd_line[i]
+        if ch == "\\" and not in_sq and i + 1 < n:
+            buf.append(ch)
+            buf.append(cmd_line[i + 1])
+            i += 2
+            continue
+        if ch == "'" and not in_dq:
+            in_sq = not in_sq
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == '"' and not in_sq:
+            in_dq = not in_dq
+            buf.append(ch)
+            i += 1
+            continue
+        if not in_sq:
+            if ch == "`":
+                smuggling = True
+            elif ch == "$" and i + 1 < n and cmd_line[i + 1] == "(":
+                smuggling = True
+            elif ch in ("<", ">") and i + 1 < n and cmd_line[i + 1] == "(":
+                smuggling = True
+        if not in_sq and not in_dq:
+            if ch in (";", "\n"):
+                s = "".join(buf).strip()
+                if s:
+                    segs.append(s)
+                buf = []
+                i += 1
+                continue
+            if ch in ("&", "|"):
+                s = "".join(buf).strip()
+                if s:
+                    segs.append(s)
+                buf = []
+                i += 2 if (i + 1 < n and cmd_line[i + 1] == ch) else 1
+                continue
+        buf.append(ch)
+        i += 1
+    tail = "".join(buf).strip()
+    if tail:
+        segs.append(tail)
+    return segs, smuggling
+
+
+def _tokenize_simple(segment: str) -> list[str]:
+    tokens: list[str] = []
+    cur: list[str] = []
+    in_sq = False
+    in_dq = False
+    i = 0
+    n = len(segment)
+    while i < n:
+        ch = segment[i]
+        if ch == "'" and not in_dq:
+            in_sq = not in_sq
+            i += 1
+            continue
+        if ch == '"' and not in_sq:
+            in_dq = not in_dq
+            i += 1
+            continue
+        if ch.isspace() and not in_sq and not in_dq:
+            if cur:
+                tokens.append("".join(cur))
+                cur = []
+            i += 1
+            continue
+        cur.append(ch)
+        i += 1
+    if cur:
+        tokens.append("".join(cur))
+    return tokens
+
+
+def _normalize_command_family(segment: str) -> tuple[str, bool]:
+    """Normalize a single shell segment to its canonical command family.
+
+    Returns (family, is_wrapper_or_unsafe).
+    """
+    toks = _tokenize_simple(segment)
+    while toks and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", toks[0]):
+        toks.pop(0)
+    if not toks:
+        return "", False
+
+    raw_bin = Path(toks[0].replace("\\", "/")).name.lower()
+    exe = _EXE_ALIASES.get(raw_bin, raw_bin)
+    rest = toks[1:]
+
+    if exe in ("eval", "exec", "sudo", "xargs"):
+        return exe, True
+    if exe in ("sh", "bash", "zsh", "dash", "cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe"):
+        return exe, True
+
+    if exe == "python":
+        if rest and rest[0] == "-c":
+            return "python -c", True
+        if len(rest) >= 2 and rest[0] == "-m":
+            return f"python -m {rest[1].lower()}", False
+        if rest:
+            p0 = rest[0].replace("\\", "/")
+            if p0.endswith("/interlinked.py") or p0 == "interlinked.py" or p0 == ".agents/interlinked.py":
+                return "python .agents/interlinked.py", False
+        return "python", False
+
+    if exe == "git":
+        idx = 0
+        while idx < len(rest):
+            t = rest[idx]
+            if t in _GIT_FLAGS_WITH_ARG:
+                idx += 2
+                continue
+            if t.startswith("--git-dir=") or t.startswith("--work-tree=") or t.startswith("-C") or t.startswith("--no-pager"):
+                idx += 1
+                continue
+            if t.startswith("-"):
+                idx += 1
+                continue
+            return f"git {t.lower()}", False
+        return "git", False
+
+    if exe == "cargo":
+        idx = 0
+        while idx < len(rest):
+            t = rest[idx]
+            if t.startswith("+"):
+                idx += 1
+                continue
+            if t in _CARGO_FLAGS_WITH_ARG:
+                idx += 2
+                continue
+            if t.startswith("-"):
+                idx += 1
+                continue
+            return f"cargo {t.lower()}", False
+        return "cargo", False
+
+    if exe == "gh":
+        subs = [t.lower() for t in rest if not t.startswith("-")]
+        if len(subs) >= 2 and subs[0] in ("pr", "issue", "run", "repo", "workflow", "release"):
+            return f"gh {subs[0]} {subs[1]}", False
+        if subs:
+            return f"gh {subs[0]}", False
+        return "gh", False
+
+    if exe in _MULTI_WORD_BINS:
+        for t in rest:
+            if not t.startswith("-"):
+                return f"{exe} {t.lower()}", False
+        return exe, False
+
+    return exe, False
+
+
+def _default_autonomy_doc() -> dict[str, Any]:
+    return {
+        "schemaVersion": "1.0.0",
+        "level": 2,
+        "profile": AUTONOMY_PROFILES[2],
+        "allow": [],
+        "deny": [],
+        "stopGate": "warn",
+    }
+
+
+def _load_autonomy_config(target: Path) -> dict[str, Any]:
+    path = target / AUTONOMY_REL
+    base = _default_autonomy_doc()
+    if not path.is_file():
+        return base
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            return base
+    except (OSError, json.JSONDecodeError):
+        return base
+    lvl = raw.get("level", 2)
+    if not isinstance(lvl, int) or lvl not in AUTONOMY_PROFILES:
+        lvl = 2
+    allow = _dedup([str(x).strip().lower() for x in raw.get("allow", []) if isinstance(x, str) and x.strip()])
+    deny = _dedup([str(x).strip().lower() for x in raw.get("deny", []) if isinstance(x, str) and x.strip()])
+    sg = str(raw.get("stopGate", "warn")).strip().lower()
+    if sg not in ("off", "warn", "enforce"):
+        sg = "warn"
+    return {
+        "schemaVersion": "1.0.0",
+        "level": lvl,
+        "profile": AUTONOMY_PROFILES[lvl],
+        "allow": allow,
+        "deny": deny,
+        "stopGate": sg,
+    }
+
+
+def _save_autonomy_config(target: Path, doc: dict[str, Any]) -> None:
+    lvl = int(doc.get("level", 2))
+    out = {
+        "schemaVersion": "1.0.0",
+        "level": lvl,
+        "profile": AUTONOMY_PROFILES[lvl],
+        "allow": _dedup([str(x).strip().lower() for x in doc.get("allow", []) if str(x).strip()]),
+        "deny": _dedup([str(x).strip().lower() for x in doc.get("deny", []) if str(x).strip()]),
+        "stopGate": str(doc.get("stopGate", "warn")).strip().lower(),
+    }
+    _write_text(target / AUTONOMY_REL, json.dumps(out, indent=2) + "\n", _detect_newline(target), dry_run=False)
+
+
+def _family_matches(family: str, rule: str) -> bool:
+    f = family.strip().lower()
+    r = rule.strip().lower()
+    if not f or not r:
+        return False
+    if r == "*" or f == r:
+        return True
+    if f.startswith(r + " "):
+        return True
+    return _glob_match(f, r)
+
+
+def _evaluate_autonomy_command(target: Path, cmd_line: str) -> dict[str, Any]:
+    target = target.resolve()
+    cfg = _load_autonomy_config(target)
+    posture = _load_posture(target)
+    lvl = int(cfg["level"])
+    preset_families = AUTONOMY_LEVEL_FAMILIES[lvl]
+
+    for rule_name, pat in _autonomy_hard_deny_patterns():
+        if pat.search(cmd_line):
+            return {
+                "ok": True,
+                "decision": "deny",
+                "reason": f"[interlinked:autonomy] Hard-denied dangerous command ({rule_name}).",
+                "level": lvl,
+                "profile": cfg["profile"],
+                "families": [],
+                "permissionOverrides": [],
+            }
+
+    if posture == "locked" and _guard_patterns()["git_commit"].search(cmd_line):
+        return {
+            "ok": True,
+            "decision": "deny",
+            "reason": "[interlinked:locked] Blocked git commit: repository posture is 'locked'.",
+            "level": lvl,
+            "profile": cfg["profile"],
+            "families": ["git commit"],
+            "permissionOverrides": [],
+        }
+
+    segs, has_smuggling = _split_shell_segments(cmd_line)
+    if not segs:
+        return {
+            "ok": True,
+            "decision": "ask",
+            "reason": "Empty command line.",
+            "level": lvl,
+            "profile": cfg["profile"],
+            "families": [],
+            "permissionOverrides": [],
+        }
+
+    families: list[str] = []
+    has_wrapper = False
+    for seg in segs:
+        fam, is_wrap = _normalize_command_family(seg)
+        if fam:
+            families.append(fam)
+        if is_wrap:
+            has_wrapper = True
+    families = _dedup(families)
+
+    # Custom deny beats everything
+    for fam in families:
+        for dr in cfg["deny"]:
+            if _family_matches(fam, dr):
+                return {
+                    "ok": True,
+                    "decision": "deny",
+                    "reason": f"[interlinked:autonomy] Denied by repo rule '{dr}' (matched '{fam}').",
+                    "level": lvl,
+                    "profile": cfg["profile"],
+                    "families": families,
+                    "permissionOverrides": [],
+                }
+
+    if has_smuggling or has_wrapper:
+        return {
+            "ok": True,
+            "decision": "ask",
+            "reason": (
+                f"[interlinked:autonomy] Command uses shell substitution or wrapper ({', '.join(families) or 'shell'}); "
+                "requires approval."
+            ),
+            "level": lvl,
+            "profile": cfg["profile"],
+            "families": families,
+            "permissionOverrides": [],
+        }
+
+    # Guard direct push to main/master unless explicitly allowed or Level 4
+    if "git push" in families and lvl < 4:
+        if re.search(r"(?i)\bpush\b.*\b(?:main|master)\b", cmd_line):
+            explicit_main = any(_family_matches("git push main", ar) for ar in cfg["allow"])
+            if not explicit_main:
+                return {
+                    "ok": True,
+                    "decision": "ask",
+                    "reason": (
+                        "[interlinked:autonomy] Direct push to main/master requires approval at "
+                        f"L{lvl} ({cfg['profile']})."
+                    ),
+                    "level": lvl,
+                    "profile": cfg["profile"],
+                    "families": families,
+                    "permissionOverrides": [],
+                }
+
+    unapproved: list[str] = []
+    if lvl < 4:
+        for fam in families:
+            allowed_custom = any(_family_matches(fam, ar) for ar in cfg["allow"])
+            allowed_preset = any(_family_matches(fam, pr) for pr in preset_families)
+            if not (allowed_custom or allowed_preset):
+                unapproved.append(fam)
+
+    if unapproved:
+        first = unapproved[0]
+        return {
+            "ok": True,
+            "decision": "ask",
+            "reason": (
+                f"[interlinked:autonomy L{lvl}] '{first}' is outside '{cfg['profile']}' allowlist. "
+                f"To always allow all '{first}' commands in this repo: "
+                f'python .agents/interlinked.py autonomy allow "{first}"'
+            ),
+            "level": lvl,
+            "profile": cfg["profile"],
+            "families": families,
+            "unapprovedFamilies": unapproved,
+            "permissionOverrides": [],
+        }
+
+    overrides = [f"command({fam})" for fam in families]
+    return {
+        "ok": True,
+        "decision": "allow",
+        "reason": f"[interlinked:autonomy L{lvl} ({cfg['profile']})] Allowed command family: {', '.join(families)}.",
+        "level": lvl,
+        "profile": cfg["profile"],
+        "families": families,
+        "permissionOverrides": overrides,
+    }
+
+
+def _evaluate_autonomy_show(target: Path) -> dict[str, Any]:
+    target = target.resolve()
+    cfg = _load_autonomy_config(target)
+    lvl = int(cfg["level"])
+    effective_allow = _dedup(list(AUTONOMY_LEVEL_FAMILIES[lvl]) + list(cfg["allow"]))
+    return {
+        "ok": True,
+        "target": str(target),
+        "configPath": AUTONOMY_REL,
+        "exists": (target / AUTONOMY_REL).is_file(),
+        "level": lvl,
+        "profile": cfg["profile"],
+        "stopGate": cfg["stopGate"],
+        "customAllow": cfg["allow"],
+        "customDeny": cfg["deny"],
+        "effectiveAllow": ["*"] if lvl == 4 else effective_allow,
+        "hardDenies": [name for name, _ in _autonomy_hard_deny_patterns()],
+        "hooksInstalled": {
+            "antigravity": (target / HOOKS_REL).is_file() and "interlinked" in (target / HOOKS_REL).read_text(encoding="utf-8", errors="ignore"),
+            "claude": (target / ".claude/settings.json").is_file() and "interlinked" in (target / ".claude/settings.json").read_text(encoding="utf-8", errors="ignore"),
+            "git": _git_dir(target).is_dir() and (_git_dir(target) / "hooks/pre-commit").is_file() and HOOK_START in (_git_dir(target) / "hooks/pre-commit").read_text(encoding="utf-8", errors="ignore"),
+        },
+    }
+
+
+def _export_autonomy_configs(target: Path, agent: str = "all", write: bool = False) -> dict[str, Any]:
+    target = target.resolve()
+    show = _evaluate_autonomy_show(target)
+    eff = show["effectiveAllow"]
+    denies = show["customDeny"]
+
+    claude_allow = [f"Bash({fam}:*)" if fam != "*" else "Bash(*)" for fam in eff]
+    claude_deny = [
+        "Bash(git push --force:*)",
+        "Bash(git push -f:*)",
+        "Bash(git commit --no-verify:*)",
+        "Bash(git reset --hard:*)",
+    ] + [f"Bash({d}:*)" for d in denies]
+    antigravity_rules = {
+        "allow": [f"command({fam})" for fam in eff],
+        "deny": [
+            "command(git push --force)",
+            "command(git reset --hard)",
+        ] + [f"command({d})" for d in denies],
+    }
+
+    written: list[str] = []
+    if write and agent in ("claude", "all"):
+        settings_path = target / ".claude" / "settings.json"
+        data: dict[str, Any] = {}
+        if settings_path.is_file():
+            try:
+                loaded = json.loads(settings_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    data = loaded
+            except (OSError, json.JSONDecodeError):
+                pass
+        perms = data.setdefault("permissions", {})
+        if not isinstance(perms, dict):
+            perms = {}
+            data["permissions"] = perms
+        perms["allow"] = _dedup(list(perms.get("allow", [])) + claude_allow)
+        perms["deny"] = _dedup(list(perms.get("deny", [])) + claude_deny)
+        _write_text(settings_path, json.dumps(data, indent=2) + "\n", _detect_newline(target), dry_run=False)
+        written.append(".claude/settings.json")
+    if write and agent in ("antigravity", "all"):
+        _install_antigravity_hooks(target, dry_run=False, uninstall=False)
+        written.append(HOOKS_REL)
+
+    return {
+        "ok": True,
+        "target": str(target),
+        "level": show["level"],
+        "profile": show["profile"],
+        "claudePermissions": {"allow": claude_allow, "deny": claude_deny},
+        "antigravityRules": antigravity_rules,
+        "written": written,
+    }
+
+
+def cmd_autonomy(args: argparse.Namespace) -> int:
+    target = Path(args.target or ".").resolve()
+    action = args.action
+    if action == "show":
+        payload = _evaluate_autonomy_show(target)
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(f"interlinked autonomy: L{payload['level']} ({payload['profile']}) | stopGate={payload['stopGate']}")
+            print(f"  custom allow: {', '.join(payload['customAllow']) or '(none)'}")
+            print(f"  custom deny:  {', '.join(payload['customDeny']) or '(none)'}")
+            hk = [k for k, v in payload["hooksInstalled"].items() if v]
+            print(f"  active hooks: {', '.join(hk) or '(none)'}")
+        return 0
+
+    if action == "set":
+        raw_val = str(args.level).strip().lower()
+        if raw_val not in AUTONOMY_NAME_TO_LEVEL:
+            raise SystemExit(
+                f"Error: invalid autonomy level '{args.level}' (expected 0-4 or {', '.join(AUTONOMY_PROFILES.values())})"
+            )
+        cfg = _load_autonomy_config(target)
+        prev = cfg["level"]
+        cfg["level"] = AUTONOMY_NAME_TO_LEVEL[raw_val]
+        cfg["profile"] = AUTONOMY_PROFILES[cfg["level"]]
+        if getattr(args, "stop_gate", None):
+            cfg["stopGate"] = args.stop_gate
+        _save_autonomy_config(target, cfg)
+        payload = {"ok": True, "previous": prev, "level": cfg["level"], "profile": cfg["profile"], "stopGate": cfg["stopGate"]}
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(f"interlinked autonomy: L{prev} -> L{cfg['level']} ({cfg['profile']})")
+        return 0
+
+    if action in ("allow", "deny", "remove"):
+        fam, _ = _normalize_command_family(args.command)
+        norm = (fam or args.command).strip().lower()
+        cfg = _load_autonomy_config(target)
+        cfg["allow"] = [x for x in cfg["allow"] if x != norm]
+        cfg["deny"] = [x for x in cfg["deny"] if x != norm]
+        if action == "allow":
+            cfg["allow"].append(norm)
+        elif action == "deny":
+            cfg["deny"].append(norm)
+        _save_autonomy_config(target, cfg)
+        payload = {"ok": True, "action": action, "family": norm, "allow": cfg["allow"], "deny": cfg["deny"]}
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(f"interlinked autonomy {action}: '{norm}' (allow={len(cfg['allow'])}, deny={len(cfg['deny'])})")
+        return 0
+
+    if action == "test":
+        payload = _evaluate_autonomy_command(target, args.command)
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(f"decision={payload['decision']} | families={payload['families']} | {payload['reason']}")
+        return 0 if payload["decision"] != "deny" else 1
+
+    if action == "export":
+        payload = _export_autonomy_configs(target, agent=args.agent, write=bool(args.write))
+        if args.json:
+            print(json.dumps(payload, indent=2))
+        else:
+            print(f"interlinked autonomy export (L{payload['level']} {payload['profile']}): written={payload['written'] or '(dry-run; pass --write)'}")
+            print(f"  Antigravity allow ({len(payload['antigravityRules']['allow'])}): {', '.join(payload['antigravityRules']['allow'][:8])}...")
+            print(f"  Claude allow      ({len(payload['claudePermissions']['allow'])}): {', '.join(payload['claudePermissions']['allow'][:8])}...")
+        return 0
+
+    return 1
+
+
+def _record_receipt(
+    target: Path,
+    command: str,
+    *,
+    ok: bool = True,
+    detail: str = "",
+    source: str = "cli",
+) -> None:
+    """Append a lightweight proof-of-use telemetry entry to gitignored .agents/.receipt.json."""
+    try:
+        target = target.resolve()
+        agents_dir = target / ".agents"
+        if not agents_dir.is_dir():
+            return
+        if not ((target / LOCK_REL).is_file() or (target / "AGENTS.md").is_file()):
+            return
+        rpath = target / RECEIPT_REL
+        # Ensure ephemeral receipt never dirties git status even in repos without .gitignore entry
+        gi = target / ".gitignore"
+        has_gi_rule = gi.is_file() and RECEIPT_REL in gi.read_text(encoding="utf-8", errors="ignore")
+        if not has_gi_rule:
+            gdir = _git_dir(target)
+            if gdir.is_dir():
+                excl = gdir / "info" / "exclude"
+                excl.parent.mkdir(parents=True, exist_ok=True)
+                cur_ex = excl.read_text(encoding="utf-8", errors="ignore") if excl.is_file() else ""
+                if RECEIPT_REL not in cur_ex.splitlines():
+                    sep = "" if (not cur_ex or cur_ex.endswith("\n")) else "\n"
+                    excl.write_text(cur_ex + sep + RECEIPT_REL + "\n", encoding="utf-8")
+        entries: list[dict[str, Any]] = []
+        if rpath.is_file():
+            try:
+                loaded = json.loads(rpath.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict) and isinstance(loaded.get("entries"), list):
+                    entries = loaded["entries"]
+            except (OSError, json.JSONDecodeError):
+                entries = []
+        utc_now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        entries.append(
+            {
+                "ts": utc_now,
+                "command": command,
+                "source": source,
+                "ok": bool(ok),
+                "detail": detail[:160],
+            }
+        )
+        doc = {
+            "schemaVersion": "1.0.0",
+            "updatedAt": utc_now,
+            "entries": entries[-RECEIPT_HISTORY_CAP:],
+        }
+        rpath.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _evaluate_receipt(target: Path) -> dict[str, Any]:
+    target = target.resolve()
+    lock_path = target / LOCK_REL
+    version = CLI_FALLBACK_VERSION
+    if lock_path.is_file():
+        try:
+            ld = json.loads(lock_path.read_text(encoding="utf-8"))
+            if isinstance(ld, dict) and ld.get("interlinkedVersion"):
+                version = str(ld["interlinkedVersion"])
+        except (OSError, json.JSONDecodeError):
+            pass
+
+    auto = _evaluate_autonomy_show(target)
+    rpath = target / RECEIPT_REL
+    entries: list[dict[str, Any]] = []
+    if rpath.is_file():
+        try:
+            loaded = json.loads(rpath.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict) and isinstance(loaded.get("entries"), list):
+                entries = [e for e in loaded["entries"] if isinstance(e, dict)]
+        except (OSError, json.JSONDecodeError):
+            entries = []
+
+    distinct = _dedup([str(e.get("command", "")) for e in entries if e.get("command")])
+    last_verified = next(
+        (e.get("ts") for e in reversed(entries) if e.get("ok") and str(e.get("command", "")) in ("verify", "check", "doctor", "mcp:run_check", "mcp:run_doctor")),
+        None,
+    )
+    last_guard = next(
+        (e.get("ts") for e in reversed(entries) if e.get("ok") and str(e.get("command", "")) in ("guard", "mcp:run_guard")),
+        None,
+    )
+    active_hooks = [k for k, v in auto["hooksInstalled"].items() if v]
+    status = "ACTIVE" if entries else "UNUSED"
+    ran_preview = ", ".join(distinct[-6:]) if distinct else "none"
+    footer = (
+        f"interlinked v{version} · autonomy=L{auto['level']}({auto['profile']}) · "
+        f"hooks={','.join(active_hooks) or 'none'} · ran: {ran_preview}"
+    )
+    return {
+        "ok": True,
+        "target": str(target),
+        "version": version,
+        "posture": _load_posture(target),
+        "autonomy": {"level": auto["level"], "profile": auto["profile"]},
+        "hooks": auto["hooksInstalled"],
+        "mcpConfigured": (target / MCP_REL).is_file(),
+        "status": status,
+        "totalInvocations": len(entries),
+        "distinctCommands": distinct,
+        "lastVerifiedAt": last_verified,
+        "lastGuardAt": last_guard,
+        "recentEntries": entries[-10:],
+        "footer": footer,
+    }
+
+
+def cmd_receipt(args: argparse.Namespace) -> int:
+    target = Path(args.target or ".").resolve()
+    if getattr(args, "reset", False):
+        rpath = target / RECEIPT_REL
+        if rpath.is_file():
+            rpath.unlink()
+        if args.json:
+            print(json.dumps({"ok": True, "reset": True}, indent=2))
+        else:
+            print("interlinked receipt: cleared .agents/.receipt.json")
+        return 0
+    payload = _evaluate_receipt(target)
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        print(f"interlinked receipt [{payload['status']}] ({payload['totalInvocations']} invocations)")
+        print(f"  {payload['footer']}")
+        print(f"  last_verified={payload['lastVerifiedAt'] or 'never'} | last_guard={payload['lastGuardAt'] or 'never'} | .mcp.json={payload['mcpConfigured']}")
+    return 0
+
+
+def _handle_antigravity_hook(target: Path, event_name: str, stdin_text: str) -> dict[str, Any]:
+    """Process Antigravity .agents/hooks.json stdin payload and return strict camelCase protojson dict."""
+    target = target.resolve()
+    try:
+        payload = json.loads(stdin_text) if stdin_text.strip() else {}
+        if not isinstance(payload, dict):
+            payload = {}
+    except json.JSONDecodeError:
+        payload = {}
+
+    ev = event_name.strip().lower()
+    if ev == "session-start":
+        rec = _evaluate_receipt(target)
+        tpath = _tasks_path(target, None)
+        ready_cnt = 0
+        if tpath.is_file():
+            try:
+                tdoc = _load_tasks_doc(tpath)
+                done_ids = {t.get("id") for t in tdoc.get("tasks", []) if t.get("status") == "done"}
+                ready_cnt = sum(
+                    1
+                    for t in tdoc.get("tasks", [])
+                    if t.get("status") == "open" and all(d in done_ids for d in t.get("depends", []))
+                )
+            except (OSError, ValueError, json.JSONDecodeError):
+                pass
+        _record_receipt(target, "hook:session-start", ok=True, detail=f"L{rec['autonomy']['level']}", source="hook")
+        msg = (
+            f"[interlinked v{rec['version']} | autonomy=L{rec['autonomy']['level']}({rec['autonomy']['profile']}) "
+            f"| posture={rec['posture']} | ready_tasks={ready_cnt}] "
+            "Follow AGENTS.md and .agents/INDEX.md. Execute approved plans continuously without pausing between subtasks "
+            "(record reversible [ASSUMPTION] defaults instead of stalling). Run `python .agents/interlinked.py` gates "
+            "(impact/orchestrate/run/verify/guard) and include the 1-line receipt footer on Tier 2/3 work."
+        )
+        return {"injectSteps": [{"systemMessage": {"systemMessage": msg}}]}
+
+    if ev == "pre-tool":
+        tcall = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
+        tname = str(tcall.get("name", "") or "").strip()
+        targs = tcall.get("args") if isinstance(tcall.get("args"), dict) else {}
+        posture = _load_posture(target)
+        auto = _load_autonomy_config(target)
+        lvl = int(auto["level"])
+
+        mutating_tools = {"edit_file", "write_file", "replace_file_content", "multi_replace_file_content"}
+        if tname in mutating_tools:
+            if posture == "locked":
+                _record_receipt(target, "hook:pre-tool", ok=False, detail=f"denied {tname} (locked)", source="hook")
+                return {
+                    "decision": "deny",
+                    "reason": f"[interlinked:locked] Blocked {tname}: repository posture is 'locked'.",
+                }
+            raw_fp = str(targs.get("Path") or targs.get("TargetFile") or targs.get("file_path") or "").strip()
+            if posture == "raised" and raw_fp:
+                fp_p = Path(raw_fp)
+                try:
+                    rel_fp = _posix(fp_p.resolve().relative_to(target)) if fp_p.is_absolute() else _posix(fp_p)
+                except ValueError:
+                    rel_fp = _posix(fp_p)
+                if _is_constitution_path(rel_fp):
+                    _record_receipt(target, "hook:pre-tool", ok=False, detail=f"denied constitution edit {rel_fp}", source="hook")
+                    return {
+                        "decision": "deny",
+                        "reason": f"[interlinked:raised] Blocked unapproved edit on constitution file '{rel_fp}'.",
+                    }
+            if lvl < 2:
+                return {
+                    "decision": "ask",
+                    "reason": f"[interlinked:autonomy L{lvl} ({auto['profile']})] Confirm file edit ({tname}).",
+                }
+            return {"decision": "allow"}
+
+        if tname == "run_command":
+            cmd_line = str(targs.get("CommandLine") or targs.get("command") or "").strip()
+            if not cmd_line:
+                return {}
+            res = _evaluate_autonomy_command(target, cmd_line)
+            if res["decision"] == "deny":
+                _record_receipt(target, "hook:pre-tool", ok=False, detail=res["reason"][:120], source="hook")
+            elif "interlinked.py" in cmd_line:
+                _record_receipt(target, "hook:pre-tool", ok=True, detail="interlinked CLI", source="hook")
+            out: dict[str, Any] = {"decision": res["decision"], "reason": res["reason"]}
+            if res.get("permissionOverrides"):
+                out["permissionOverrides"] = res["permissionOverrides"]
+            return out
+
+        return {}
+
+    if ev == "post-tool":
+        tcall = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
+        tname = str(tcall.get("name", "") or "").strip()
+        targs = tcall.get("args") if isinstance(tcall.get("args"), dict) else {}
+        err = str(payload.get("error", "") or "").strip()
+        if tname == "run_command":
+            cmd_line = str(targs.get("CommandLine") or targs.get("command") or "").strip()
+            if "interlinked.py" in cmd_line:
+                _record_receipt(target, "hook:post-tool", ok=(not err), detail=cmd_line[:100], source="hook")
+        return {}
+
+    if ev == "stop":
+        if payload.get("continuationActive"):
+            return {}
+        term_reason = str(payload.get("terminationReason", "NO_TOOL_CALL") or "NO_TOOL_CALL")
+        if term_reason != "NO_TOOL_CALL":
+            return {}
+        auto = _load_autonomy_config(target)
+        if auto["stopGate"] == "off":
+            return {}
+        changed = _git_changed_files(target)
+        if not changed:
+            return {}
+        if any(_is_constitution_path(c) for c in changed):
+            chk = _evaluate_check(target)
+            if not chk["ok"]:
+                _record_receipt(target, "hook:stop", ok=False, detail=f"{len(chk['errors'])} check errors", source="hook")
+                return {
+                    "decision": "continue",
+                    "reason": (
+                        "[interlinked Stop Gate] Harness validation failed on modified governance files: "
+                        + "; ".join(chk["errors"][:3])
+                    ),
+                }
+        if auto["stopGate"] == "enforce":
+            ver = _evaluate_verify(target, changed=True)
+            if not ver["ok"]:
+                errs = ver["errors"][:2] + [v["message"] for v in ver.get("fitnessViolations", [])[:2]]
+                _record_receipt(target, "hook:stop", ok=False, detail="fitness violations", source="hook")
+                return {
+                    "decision": "continue",
+                    "reason": "[interlinked Stop Gate] Fix changed-file fitness violations before finishing: " + "; ".join(errs),
+                }
+        return {}
+
+    return {}
+
+
+def cmd_hook(args: argparse.Namespace) -> int:
+    target = Path(args.target or ".").resolve()
+    stdin_text = sys.stdin.read() if not sys.stdin.isatty() else ""
+    result = _handle_antigravity_hook(target, args.event, stdin_text)
+    sys.stdout.write(json.dumps(result) + "\n")
+    return 0
+
+
+def cmd_emit_mcp(args: argparse.Namespace) -> int:
+    target = Path(args.target or ".").resolve()
+    out_path = target / args.out
+    data: dict[str, Any] = {}
+    if out_path.is_file():
+        try:
+            loaded = json.loads(out_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                data = loaded
+        except (OSError, json.JSONDecodeError) as exc:
+            raise SystemExit(f"Error: invalid JSON in {out_path}: {exc}")
+
+    servers = data.setdefault("mcpServers", {})
+    if not isinstance(servers, dict):
+        raise SystemExit(f"Error: 'mcpServers' in {out_path} must be a JSON object")
+
+    servers["interlinked"] = {
+        "command": "python",
+        "args": [EMBED_CLI_REL, "mcp", "--target", "."],
+    }
+    agy_snippet = {
+        "mcpServers": {
+            f"interlinked-{target.name}": {
+                "command": "python",
+                "args": [str((target / EMBED_CLI_REL).resolve()), "mcp", "--target", str(target)],
+            }
+        }
+    }
+    _write_text(out_path, json.dumps(data, indent=2) + "\n", _detect_newline(target), dry_run=bool(args.dry_run))
+    payload = {
+        "ok": True,
+        "path": _posix(args.out),
+        "dryRun": bool(args.dry_run),
+        "antigravityGlobalSnippet": agy_snippet,
+    }
+    if args.json:
+        print(json.dumps(payload, indent=2))
+    else:
+        print(f"{'WOULD WRITE' if args.dry_run else 'WRITE'}: {args.out}")
+        print("Antigravity global ~/.gemini/config/mcp_config.json snippet:")
+        print(json.dumps(agy_snippet, indent=2))
     return 0
 
 
@@ -9457,6 +10604,8 @@ def _ui_handle_api(
         inspect_res = _evaluate_inspect(target, kit_root=kit_root) if (not installed and kp is not None) else None
         budget_res = _evaluate_budget(target)
         orch_res = _evaluate_orchestrate_status(target)
+        auto_res = _evaluate_autonomy_show(target)
+        receipt_res = _evaluate_receipt(target)
         return 200, {
             "ok": True,
             "installed": installed,
@@ -9479,6 +10628,8 @@ def _ui_handle_api(
             "inspect": inspect_res,
             "budget": budget_res,
             "orchestrate": orch_res,
+            "autonomy": auto_res,
+            "receipt": receipt_res,
         }
 
     if method_up == "POST" and clean_path == "/api/init":
@@ -9546,10 +10697,43 @@ def _ui_handle_api(
             return 400, {"ok": False, "error": "Fields 'packs' and 'domains' must be lists."}
         return _ui_update_packs_mode2(kit_root, target, [str(x) for x in raw_packs], [str(x) for x in raw_domains])
 
+    if method_up == "POST" and clean_path == "/api/autonomy":
+        cfg = _load_autonomy_config(target)
+        if "level" in payload:
+            raw_lvl = str(payload["level"]).strip().lower()
+            if raw_lvl not in AUTONOMY_NAME_TO_LEVEL:
+                return 400, {"ok": False, "error": f"Invalid autonomy level {payload['level']!r} (expected 0-4)"}
+            cfg["level"] = AUTONOMY_NAME_TO_LEVEL[raw_lvl]
+            cfg["profile"] = AUTONOMY_PROFILES[cfg["level"]]
+        if "stopGate" in payload:
+            sg = str(payload["stopGate"]).strip().lower()
+            if sg not in ("off", "warn", "enforce"):
+                return 400, {"ok": False, "error": f"Invalid stopGate {sg!r} (expected off, warn, or enforce)"}
+            cfg["stopGate"] = sg
+        if payload.get("allowCommand"):
+            fam, _ = _normalize_command_family(str(payload["allowCommand"]))
+            norm = (fam or str(payload["allowCommand"])).strip().lower()
+            cfg["deny"] = [x for x in cfg["deny"] if x != norm]
+            if norm and norm not in cfg["allow"]:
+                cfg["allow"].append(norm)
+        if payload.get("denyCommand"):
+            fam, _ = _normalize_command_family(str(payload["denyCommand"]))
+            norm = (fam or str(payload["denyCommand"])).strip().lower()
+            cfg["allow"] = [x for x in cfg["allow"] if x != norm]
+            if norm and norm not in cfg["deny"]:
+                cfg["deny"].append(norm)
+        if payload.get("removeCommand"):
+            fam, _ = _normalize_command_family(str(payload["removeCommand"]))
+            norm = (fam or str(payload["removeCommand"])).strip().lower()
+            cfg["allow"] = [x for x in cfg["allow"] if x != norm]
+            cfg["deny"] = [x for x in cfg["deny"] if x != norm]
+        _save_autonomy_config(target, cfg)
+        return 200, _evaluate_autonomy_show(target)
+
     if method_up == "POST" and clean_path == "/api/hooks":
         agent = str(payload.get("agent", "git")).strip().lower()
-        if agent not in ("git", "claude", "all"):
-            return 400, {"ok": False, "error": f"Invalid hook agent {agent!r} (expected git, claude, or all)."}
+        if agent not in ("git", "claude", "antigravity", "all"):
+            return 400, {"ok": False, "error": f"Invalid hook agent {agent!r} (expected git, claude, antigravity, or all)."}
         uninstall = bool(payload.get("uninstall", False))
         script_path = kit_root / "interlinked.py"
         if not script_path.is_file():
@@ -9560,6 +10744,8 @@ def _ui_handle_api(
                 actions.extend(_install_git_hooks(target, script_path, dry_run=False, uninstall=uninstall))
             if agent in ("claude", "all"):
                 actions.extend(_install_claude_hooks(target, script_path, dry_run=False, uninstall=uninstall))
+            if agent in ("antigravity", "all"):
+                actions.extend(_install_antigravity_hooks(target, dry_run=False, uninstall=uninstall))
         except SystemExit as exc:
             return 400, {"ok": False, "error": str(exc)}
         return 200, {"ok": True, "agent": agent, "uninstall": uninstall, "actions": actions}
@@ -9754,11 +10940,31 @@ pre.brief {{
         </div>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
-        <button class="btn secondary" type="button" onclick="setHooks('git', false)">Install Git Hooks</button>
-        <button class="btn secondary" type="button" onclick="setHooks('claude', false)">Install Claude Hooks</button>
+        <button class="btn secondary" type="button" onclick="setHooks('antigravity', false)">Antigravity Hooks</button>
+        <button class="btn secondary" type="button" onclick="setHooks('git', false)">Git Hooks</button>
+        <button class="btn secondary" type="button" onclick="setHooks('claude', false)">Claude Hooks</button>
       </div>
     </section>
   </div>
+
+  <section class="card" aria-label="Per-Repo Autonomy and Proof-of-Use Telemetry">
+    <h2>Per-Repo Autonomy Level (L0–L4) &amp; Proof-of-Use Receipt</h2>
+    <div style="display:flex;gap:12px;flex-wrap:wrap;align-items:center;justify-content:space-between;margin-bottom:10px;">
+      <div class="seg" role="group" aria-label="Autonomy Level">
+        <button type="button" data-auto="0" onclick="setAutonomy(0)">L0 Supervised</button>
+        <button type="button" data-auto="1" onclick="setAutonomy(1)">L1 Verify</button>
+        <button type="button" data-auto="2" onclick="setAutonomy(2)">L2 Standard</button>
+        <button type="button" data-auto="3" onclick="setAutonomy(3)">L3 Branch</button>
+        <button type="button" data-auto="4" onclick="setAutonomy(4)">L4 Full</button>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <input type="text" id="allowCmdInput" placeholder="Command family (e.g. git merge)" aria-label="Allow command family">
+        <button class="btn secondary" type="button" onclick="addAllowCmd()">Always Allow Family</button>
+      </div>
+    </div>
+    <div id="autonomySummary" style="font-size:0.84rem;color:var(--muted);margin-bottom:6px;"></div>
+    <div id="receiptFooter" style="font-family:monospace;font-size:0.82rem;background:var(--panel-2);padding:8px 10px;border-radius:8px;"></div>
+  </section>
 
   <section class="card" aria-label="Multi-Agent Orchestration Board">
     <h2>Multi-Agent Orchestration Wave &amp; Task DAG</h2>
@@ -9904,10 +11110,36 @@ async function refresh() {{
   document.querySelectorAll("[data-posture]").forEach(b => {{
     b.classList.toggle("active", b.dataset.posture === st.lock.posture);
   }});
+  document.querySelectorAll("[data-auto]").forEach(b => {{
+    b.classList.toggle("active", st.autonomy && String(st.autonomy.level) === b.dataset.auto);
+  }});
+  if (st.autonomy) {{
+    document.getElementById("autonomySummary").textContent =
+      "Profile: L" + st.autonomy.level + " (" + st.autonomy.profile + ") · Custom Allow: " +
+      (st.autonomy.customAllow.join(", ") || "none") + " · Custom Deny: " + (st.autonomy.customDeny.join(", ") || "none");
+  }}
+  if (st.receipt) {{
+    document.getElementById("receiptFooter").textContent =
+      "[" + st.receipt.status + " · " + st.receipt.totalInvocations + " runs] " + st.receipt.footer;
+  }}
   document.getElementById("maOn").classList.toggle("active", !!st.lock.multiAgentDefault);
   document.getElementById("maOff").classList.toggle("active", !st.lock.multiAgentDefault);
   renderPacks();
   renderWaves(st.orchestrate);
+}}
+
+async function setAutonomy(level) {{
+  await api("POST", "/api/autonomy", {{ level }});
+  toast("Autonomy -> L" + level);
+  await refresh();
+}}
+async function addAllowCmd() {{
+  const cmd = document.getElementById("allowCmdInput").value.trim();
+  if (!cmd) return;
+  await api("POST", "/api/autonomy", {{ allowCommand: cmd }});
+  document.getElementById("allowCmdInput").value = "";
+  toast("Always allowed family: " + cmd);
+  await refresh();
 }}
 
 async function runInit(stealth) {{
@@ -10270,13 +11502,70 @@ def main(argv: list[str] | None = None) -> int:
     pp.add_argument("--json", action="store_true")
     pp.set_defaults(func=cmd_posture)
 
-    pih = sub.add_parser("install-hooks", help="Opt-in non-destructive installation of git or project-local Claude runtime hooks")
+    pih = sub.add_parser("install-hooks", help="Opt-in non-destructive installation of git, Claude, or Antigravity runtime hooks")
     pih.add_argument("--target", required=True)
-    pih.add_argument("--agent", choices=("git", "claude", "all"), default="git")
+    pih.add_argument("--agent", choices=("git", "claude", "antigravity", "all"), default="git")
     pih.add_argument("--kit-root", default=default_kit)
     pih.add_argument("--dry-run", action="store_true")
     pih.add_argument("--uninstall", action="store_true")
     pih.set_defaults(func=cmd_install_hooks)
+
+    paut = sub.add_parser("autonomy", help="Configure per-repo autonomy level (0-4) and command-family allowlist/denylist")
+    paut.add_argument("--target", default=".")
+    asub = paut.add_subparsers(dest="action", required=True)
+
+    def _add_auto_common(sp: argparse.ArgumentParser) -> None:
+        sp.add_argument("--target", default=argparse.SUPPRESS)
+        sp.add_argument("--json", action="store_true")
+
+    pa_show = asub.add_parser("show", help="Display current autonomy level, allow/deny command families, and hook status")
+    _add_auto_common(pa_show)
+
+    pa_set = asub.add_parser("set", help="Set repo autonomy level (0-4 or supervised|readonly-verify|standard|branch-autonomous|full-autonomous)")
+    _add_auto_common(pa_set)
+    pa_set.add_argument("level", help="Autonomy level 0-4 or profile name")
+    pa_set.add_argument("--stop-gate", choices=("off", "warn", "enforce"), default=None)
+
+    pa_allow = asub.add_parser("allow", help="Always allow a command family in this repo (e.g. 'git pull', 'git merge')")
+    _add_auto_common(pa_allow)
+    pa_allow.add_argument("command", help="Command or command family to normalize and allow")
+
+    pa_deny = asub.add_parser("deny", help="Always deny a command family in this repo")
+    _add_auto_common(pa_deny)
+    pa_deny.add_argument("command", help="Command or command family to normalize and deny")
+
+    pa_rem = asub.add_parser("remove", help="Remove a command family from custom allow/deny lists")
+    _add_auto_common(pa_rem)
+    pa_rem.add_argument("command", help="Command or command family to remove")
+
+    pa_test = asub.add_parser("test", help="Dry-run evaluate a command string against this repo's autonomy policy")
+    _add_auto_common(pa_test)
+    pa_test.add_argument("command", help="Exact shell command line to test")
+
+    pa_exp = asub.add_parser("export", help="Export command-family allowlists to host permission configs (.claude/settings.json, Antigravity)")
+    _add_auto_common(pa_exp)
+    pa_exp.add_argument("--agent", choices=("claude", "antigravity", "all"), default="all")
+    pa_exp.add_argument("--write", action="store_true", help="Write exported configs to disk")
+
+    paut.set_defaults(func=cmd_autonomy)
+
+    phk = sub.add_parser("hook", help="Antigravity .agents/hooks.json lifecycle dispatcher (session-start|pre-tool|post-tool|stop)")
+    phk.add_argument("--event", choices=("session-start", "pre-tool", "post-tool", "stop"), required=True)
+    phk.add_argument("--target", default=".")
+    phk.set_defaults(func=cmd_hook)
+
+    prec = sub.add_parser("receipt", help="Inspect or reset Proof-of-Use telemetry (.agents/.receipt.json)")
+    prec.add_argument("--target", default=".")
+    prec.add_argument("--reset", action="store_true", help="Clear recorded session receipt entries")
+    prec.add_argument("--json", action="store_true")
+    prec.set_defaults(func=cmd_receipt)
+
+    pem = sub.add_parser("emit-mcp", help="Emit repo-local .mcp.json and Antigravity mcp_config.json snippet for interlinked MCP tools")
+    pem.add_argument("--target", default=".")
+    pem.add_argument("--out", default=MCP_REL)
+    pem.add_argument("--dry-run", action="store_true")
+    pem.add_argument("--json", action="store_true")
+    pem.set_defaults(func=cmd_emit_mcp)
 
     pco = sub.add_parser("cochange", help="Temporal co-change radar flagging missing historically coupled files")
     pco.add_argument("--target", required=True)
@@ -10431,7 +11720,25 @@ def main(argv: list[str] | None = None) -> int:
     ns = p.parse_args(eff_argv)
     if ns.command is None:
         return run_tui(Path(default_kit), Path.cwd(), in_stream=sys.stdin, out_stream=sys.stdout)
-    return int(ns.func(ns))
+    rc = int(ns.func(ns))
+    if ns.command in {
+        "check",
+        "verify",
+        "guard",
+        "doctor",
+        "budget",
+        "map",
+        "impact",
+        "orchestrate",
+        "run",
+        "pr-check",
+        "tasks",
+        "autonomy",
+    } and not getattr(ns, "dry_run", False):
+        raw_t = getattr(ns, "target", None)
+        if raw_t:
+            _record_receipt(Path(raw_t), str(ns.command), ok=(rc == 0), source="cli")
+    return rc
 
 
 if __name__ == "__main__":

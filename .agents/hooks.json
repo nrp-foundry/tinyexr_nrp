@@ -1,0 +1,43 @@
+{
+  "interlinked": {
+    "enabled": true,
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python interlinked.py hook --event session-start --target ..",
+        "timeout": 10
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "run_command|edit_file|write_file|replace_file_content|multi_replace_file_content",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python interlinked.py hook --event pre-tool --target ..",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python interlinked.py hook --event post-tool --target ..",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python interlinked.py hook --event stop --target ..",
+        "timeout": 15
+      }
+    ]
+  }
+}
